@@ -282,7 +282,7 @@ mod tests {
             .collect();
         let hview = TensorView::new(Dtype::F16, vec![1, 3], &halves).unwrap();
         let file = serialize([("a.weight", view), ("b.weight_g", hview)], &None).unwrap();
-        let dir = std::env::temp_dir().join(format!("sao-core-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("acetate-core-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.safetensors");
         std::fs::write(&path, file).unwrap();

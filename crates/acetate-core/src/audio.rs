@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn wav_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("sao-wav-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("acetate-wav-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.wav");
         write_wav_24(&p, &[vec![0.0, 0.5, -0.5], vec![1.0, -1.0, 0.0]], 44_100).unwrap();

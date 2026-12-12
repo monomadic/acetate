@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["torch", "safetensors", "transformers", "numpy", "stable-audio-tools"]
 # ///
-"""Dump per-stage reference tensors from the PyTorch model, for `sao verify`.
+"""Dump per-stage reference tensors from the PyTorch model, for `acetate verify`.
 
 The port matches PyTorch one stage at a time. This writes, for one prompt and
 one seed, every intermediate the Rust side can reproduce, as little-endian f32:

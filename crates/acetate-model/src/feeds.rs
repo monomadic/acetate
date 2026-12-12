@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
+use acetate_core::weights::Tensor;
 use metal_bridge::resident::Feed;
-use sao_core::weights::Tensor;
 
 #[derive(Default)]
 pub struct FeedList<'a> {

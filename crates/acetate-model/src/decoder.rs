@@ -12,9 +12,9 @@
 //! Weight norm is folded on the host at load; Snake's `alpha`/`beta` are
 //! stored per channel and, with `alpha_logscale`, exponentiated here.
 
+use acetate_core::config::OobleckConfig;
+use acetate_core::weights::{names, weight_normed, Checkpoint, Tensor};
 use anyhow::{Context, Result};
-use sao_core::config::OobleckConfig;
-use sao_core::weights::{names, weight_normed, Checkpoint, Tensor};
 
 /// A `SnakeBeta` layer prepared for the graph: `alpha [1, C, 1, 1]` and
 /// `inv_beta = 1 / (beta + 1e-9) [1, C, 1, 1]`.
@@ -242,7 +242,7 @@ impl Decoder {
         use metal_bridge::sys::objc2::Message;
 
         let c = &self.config;
-        let key = format!("sao/decoder/{frames}");
+        let key = format!("acetate/decoder/{frames}");
         let mut f = FeedList::new();
         f.push("x", latents, &[1, c.latent_dim, 1, frames]);
         push_conv(&mut f, "in", &self.input);
@@ -349,7 +349,7 @@ fn push_snake<'a>(f: &mut crate::feeds::FeedList<'a>, name: &str, s: &'a Snake) 
 mod tests {
     #[test]
     fn level_geometry() {
-        let c = sao_core::ModelConfig::foundation1().decoder;
+        let c = acetate_core::ModelConfig::foundation1().decoder;
         let mut mults = vec![1usize];
         mults.extend(&c.c_mults);
         let levels: Vec<(usize, usize, usize)> = (1..mults.len())

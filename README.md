@@ -1,8 +1,13 @@
-# sao
+# acetate
 
-**Bar-locked loops from Foundation-1 / Stable Audio Open, in one Rust binary on Apple silicon.**
+**Cut bar-locked loops with local music models, in one Rust binary on Apple silicon.**
 
-`sao gen "Drums, Kick, Punchy, Clean, 128 BPM, 4 bars" --bpm 128 --bars 4` → a 24-bit
+An acetate is a one-off record cut for one DJ, to order. That is what this makes:
+a loop of exactly the bars you asked for, from a text prompt, on your own machine.
+The first model on the lathe is Foundation-1 (Stable Audio Open 1.0 architecture);
+the substrate is built to take others.
+
+`acetate cut "Drums, Kick, Punchy, Clean, 128 BPM, 4 bars" --bpm 128 --bars 4` → a 24-bit
 WAV, exactly 4 bars long, ready for a sampler bank. No Python, no PyTorch, no
 model server: the three networks run as MPSGraph graphs through
 [metal-bridge](https://github.com/monomadic/metal-bridge), with the sampler on the host.
@@ -15,9 +20,9 @@ See [Validation](#validation) for the plan; nothing in this README claims parity
 
 | Crate | Does |
 |---|---|
-| `sao-core` | The pinned architecture, safetensors loading with shape checks and weight-norm folding, T5 tokenisation, number/timestep embedders, k-diffusion v-objective samplers (Euler, DPM++ 2M, DPM++ 3M SDE), WAV out and bar trimming. Pure Rust, tested on any OS. |
-| `sao-model` | T5-base encoder, the 24-block DiT (rotary self-attention, grouped-KV masked cross-attention, SwiGLU, prepended global token), and the Oobleck decoder (Snake, weight-normed transposed and dilated convolutions), each as one whole-model `metal-bridge` graph with device-resident weights. Plus the pipeline that wires them with classifier-free guidance. |
-| `sao-cli` | `sao gen`, `sao inspect`, `sao models`, `sao t5`. |
+| `acetate-core` | The pinned architecture, safetensors loading with shape checks and weight-norm folding, T5 tokenisation, number/timestep embedders, k-diffusion v-objective samplers (Euler, DPM++ 2M, DPM++ 3M SDE), WAV out and bar trimming. Pure Rust, tested on any OS. |
+| `acetate-model` | T5-base encoder, the 24-block DiT (rotary self-attention, grouped-KV masked cross-attention, SwiGLU, prepended global token), and the Oobleck decoder (Snake, weight-normed transposed and dilated convolutions), each as one whole-model `metal-bridge` graph with device-resident weights. Plus the pipeline that wires them with classifier-free guidance. |
+| `acetate` | `acetate cut` (alias `gen`), `acetate inspect`, `acetate models`, `acetate t5`. |
 | `tools/dump_reference.py` | Dumps every intermediate from the PyTorch model so each Rust stage can be diffed byte for byte. |
 
 The architecture is Stable Audio Open 1.0's; Foundation-1 is a full fine-tune of it
@@ -27,7 +32,7 @@ samples. `--arch stable-audio-open` switches the window.
 ## Getting the models
 
 ```sh
-sao models          # prints the expected layout and the download commands
+acetate models       # prints the expected layout and the download commands
 ```
 
 ```
@@ -44,9 +49,9 @@ Both are on Hugging Face; Foundation-1 is under the Stability AI Community licen
 
 ```sh
 cargo build --release
-./target/release/sao gen "Bass, Reese, Dark, Sub, F minor, 140 BPM, 2 bars" --bpm 140 --bars 2 -o reese.wav
-./target/release/sao gen "..." --steps 50 --cfg 6 --seed 7 --sampler dpmpp3m-sde --peak-db -1
-./target/release/sao inspect models/foundation-1/model.safetensors --grep layers.0
+./target/release/acetate cut "Bass, Reese, Dark, Sub, F minor, 140 BPM, 2 bars" --bpm 140 --bars 2 -o reese.wav
+./target/release/acetate cut "..." --steps 50 --cfg 6 --seed 7 --sampler dpmpp3m-sde --peak-db -1
+./target/release/acetate inspect models/foundation-1/model.safetensors --grep layers.0
 ```
 
 Prompting follows Foundation-1's taxonomy: instrument family, timbre words, FX,
@@ -74,7 +79,7 @@ other ports were. The order of work:
 
 1. `uv run tools/dump_reference.py --models models/foundation-1 --device mps` on the Mac
    writes `ref/` with every intermediate for one prompt and seed.
-2. `sao t5 "<prompt>" --out t5.f32` and `cmp` against `ref/t5.f32`. Expect ULP-level
+2. `acetate t5 "<prompt>" --out t5.f32` and `cmp` against `ref/t5.f32`. Expect ULP-level
    differences at first from the host-side embedding gather — none, ideally, since
    it's a copy.
 3. Number embedders: compare `seconds_*.f32`. These run on the host (`sin`/`cos`/matmul
@@ -100,7 +105,7 @@ Known differences from the reference, by design until proven otherwise:
 ## Where it goes next
 
 - Reference-conditioned generation (Foundation-1's audio-to-audio style transfer).
-- `sao serve`: a tiny HTTP API so a watched-folder → VirtualDJ sampler pipeline can
+- `acetate serve`: a tiny HTTP API so a watched-folder → VirtualDJ sampler pipeline can
   request loops; tagging with [seratocue](https://github.com/monomadic/seratocue) for cue/BPM.
 - Stable Audio 3 small/medium on the same substrate (T5Gemma encoder, SAME decoder,
   ping-pong sampler, no CFG).
@@ -111,7 +116,7 @@ Known differences from the reference, by design until proven otherwise:
 ```sh
 cargo test                                # host-side tests on any OS
 cargo clippy --all-targets -- -D warnings
-RUST_LOG=debug cargo run -- gen "..."     # per-stage timing
+RUST_LOG=debug cargo run -- cut "..."     # per-stage timing
 ```
 
 The GPU paths need macOS 15+ (fused attention) and compile against metal-bridge's

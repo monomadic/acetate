@@ -1,23 +1,23 @@
-//! `sao`: bar-locked loops from Foundation-1 / Stable Audio Open on Apple silicon.
+//! `acetate`: bar-locked loops from Foundation-1 / Stable Audio Open on Apple silicon.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
+use acetate_core::audio;
+use acetate_core::config::ModelConfig;
+use acetate_core::sampler::{SamplerConfig, SamplerKind};
+use acetate_core::weights::{Checkpoint, ModelFiles};
+use acetate_model::{LoadOptions, Model, Request};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use sao_core::audio;
-use sao_core::config::ModelConfig;
-use sao_core::sampler::{SamplerConfig, SamplerKind};
-use sao_core::weights::{Checkpoint, ModelFiles};
-use sao_model::{LoadOptions, Model, Request};
 
 #[derive(Parser)]
-#[command(name = "sao", version, about)]
+#[command(name = "acetate", version, about)]
 struct Cli {
-    /// Directory with model.safetensors and t5/ (see `sao models`).
+    /// Directory with model.safetensors and t5/ (see `acetate models`).
     #[arg(
         long,
-        env = "SAO_MODELS",
+        env = "ACETATE_MODELS",
         default_value = "models/foundation-1",
         global = true
     )]
@@ -46,8 +46,9 @@ impl Arch {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate a loop.
-    Gen(GenArgs),
+    /// Cut a loop.
+    #[command(alias = "gen")]
+    Cut(GenArgs),
     /// List the tensors in a safetensors file (name, dtype, shape).
     Inspect {
         file: PathBuf,
@@ -118,7 +119,7 @@ fn main() -> Result<()> {
         Command::Inspect { file, grep } => inspect(&file, grep.as_deref()),
         Command::Models => models(&cli.models),
         Command::T5 { prompt, out } => t5(&cli.models, cli.arch.config(), &prompt, &out),
-        Command::Gen(args) => gen(&cli.models, cli.arch.config(), args),
+        Command::Cut(args) => cut(&cli.models, cli.arch.config(), args),
     }
 }
 
@@ -175,7 +176,7 @@ fn t5(dir: &PathBuf, config: ModelConfig, prompt: &str, out: &PathBuf) -> Result
     Ok(())
 }
 
-fn gen(dir: &PathBuf, config: ModelConfig, a: GenArgs) -> Result<()> {
+fn cut(dir: &PathBuf, config: ModelConfig, a: GenArgs) -> Result<()> {
     let seconds = a
         .seconds
         .unwrap_or_else(|| ModelConfig::bars_to_seconds(a.bpm, a.bars));

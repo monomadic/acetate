@@ -1,17 +1,17 @@
 [package]
-name = "sao-cli"
+name = "acetate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "sao: generate bar-locked loops with Foundation-1 / Stable Audio Open on Apple silicon"
+description = "acetate: cut bar-locked loops with Foundation-1 / Stable Audio Open on Apple silicon"
 
 [[bin]]
-name = "sao"
+name = "acetate"
 path = "src/main.rs"
 
 [dependencies]
-sao-core.workspace = true
-sao-model.workspace = true
+acetate-core.workspace = true
+acetate-model.workspace = true
 metal-bridge.workspace = true
 anyhow.workspace = true
 clap.workspace = true

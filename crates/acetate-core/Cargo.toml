@@ -1,5 +1,5 @@
 [package]
-name = "sao-core"
+name = "acetate-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

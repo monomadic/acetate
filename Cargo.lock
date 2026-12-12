@@ -3,6 +3,52 @@
 version = 4
 
 [[package]]
+name = "acetate"
+version = "0.0.1"
+dependencies = [
+ "acetate-core",
+ "acetate-model",
+ "anyhow",
+ "clap",
+ "metal-bridge",
+ "rand",
+ "rand_chacha",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "acetate-core"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "half",
+ "hound",
+ "memmap2",
+ "rand",
+ "rand_chacha",
+ "rand_distr",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokenizers",
+]
+
+[[package]]
+name = "acetate-model"
+version = "0.0.1"
+dependencies = [
+ "acetate-core",
+ "anyhow",
+ "metal-bridge",
+ "rand",
+ "rand_chacha",
+ "rand_distr",
+ "tracing",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -816,52 +862,6 @@ checksum = "cc0cdb7198d738a111f6df8fef42cb175412c311d0c4ac9126ff4e550ad1a0e8"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "sao-cli"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "clap",
- "metal-bridge",
- "rand",
- "rand_chacha",
- "sao-core",
- "sao-model",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "sao-core"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "half",
- "hound",
- "memmap2",
- "rand",
- "rand_chacha",
- "rand_distr",
- "safetensors",
- "serde",
- "serde_json",
- "thiserror",
- "tokenizers",
-]
-
-[[package]]
-name = "sao-model"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "metal-bridge",
- "rand",
- "rand_chacha",
- "rand_distr",
- "sao-core",
- "tracing",
 ]
 
 [[package]]

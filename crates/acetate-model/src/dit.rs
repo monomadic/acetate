@@ -17,9 +17,9 @@
 //! ```
 //! One whole-model graph per latent length, weights resident on the device.
 
+use acetate_core::config::DitConfig;
+use acetate_core::weights::{names, split_glu, split_kv, Checkpoint, Tensor};
 use anyhow::{Context, Result};
-use sao_core::config::DitConfig;
-use sao_core::weights::{names, split_glu, split_kv, Checkpoint, Tensor};
 
 /// Optional bias: many of this model's linears are `bias=False`, and the
 /// checkpoint is the source of truth.
@@ -277,7 +277,7 @@ pub struct DitInputs<'a> {
     /// `[64, L]` latent scaled by `c_in`.
     pub x: &'a [f32],
     pub latent_len: usize,
-    /// `[256]` Fourier timestep features (`sao_core::conditioning::timestep_features`).
+    /// `[256]` Fourier timestep features (`acetate_core::conditioning::timestep_features`).
     pub t_features: &'a [f32],
     /// `[1536]`.
     pub global_cond: &'a [f32],
@@ -314,7 +314,7 @@ impl Dit {
         let seq = l + 1; // prepended global token
         let (cos, sin) = self.rotary_tables(seq);
         let pairs = self.rot_dim / 2;
-        let key = format!("sao/dit/{l}/{}", inp.ctx_tokens);
+        let key = format!("acetate/dit/{l}/{}", inp.ctx_tokens);
 
         let mut f = FeedList::new();
         f.push("x", inp.x, &[1, io, 1, l]);
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn rotary_tables_and_bias() {
-        let c = sao_core::ModelConfig::foundation1().dit;
+        let c = acetate_core::ModelConfig::foundation1().dit;
         let rot_dim = (c.head_dim() / 2).max(32);
         assert_eq!(rot_dim, 32);
         let inv_freq: Vec<f32> = (0..16)

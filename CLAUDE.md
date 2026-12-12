@@ -1,4 +1,4 @@
-# sao — working rules
+# acetate — working rules
 
 Rust port of Foundation-1 / Stable Audio Open 1.0 inference on Apple silicon,
 built on `metal-bridge` (MPSGraph). Read `README.md` first; the validation
@@ -6,7 +6,7 @@ section is the plan.
 
 ## Hard constraints
 
-- Architecture numbers in `sao-core/src/config.rs` are pinned from the real
+- Architecture numbers in `acetate-core/src/config.rs` are pinned from the real
   `model_config.json`. Change them only with the file in front of you.
 - Parity before taste. A stage is done when its output matches the PyTorch-MPS
   reference dump byte for byte (`tools/dump_reference.py`), not when it sounds fine.
@@ -20,10 +20,10 @@ section is the plan.
 
 ## Layout
 
-- `sao-core`: no GPU, fully testable anywhere.
-- `sao-model`: one whole-model graph per network, weights registered resident.
+- `acetate-core`: no GPU, fully testable anywhere.
+- `acetate-model`: one whole-model graph per network, weights registered resident.
   `feeds.rs` names every graph input; never count feed positions by hand.
-- `sao-cli`: thin.
+- `acetate`: thin.
 
 ## Checks
 

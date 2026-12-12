@@ -7,7 +7,7 @@
 //! - [`sampler`]: k-diffusion v-objective sampling on the host.
 //! - [`audio`]: WAV out, bar trimming.
 //!
-//! Nothing here touches a GPU; `sao-model` builds the networks on
+//! Nothing here touches a GPU; `acetate-model` builds the networks on
 //! `metal-bridge` and plugs into [`sampler::VModel`].
 
 pub mod audio;

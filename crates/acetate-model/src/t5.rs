@@ -7,9 +7,9 @@
 //! once. The token embedding lookup and the relative-position bias are
 //! gathers, done on the host.
 
+use acetate_core::config::T5Config;
+use acetate_core::weights::{Checkpoint, Tensor};
 use anyhow::{Context, Result};
-use sao_core::config::T5Config;
-use sao_core::weights::{Checkpoint, Tensor};
 
 pub struct T5Encoder {
     pub config: T5Config,
@@ -182,7 +182,7 @@ impl T5Encoder {
         let c = &self.config;
         let (d, heads, dk, dff) = (c.d_model, c.num_heads, c.d_kv, c.d_ff);
         let inner = heads * dk;
-        let key = format!("sao/t5/{tokens}");
+        let key = format!("acetate/t5/{tokens}");
         let mut f = FeedList::new();
         f.push("x", embedded, &[1, tokens, d]);
         f.push("bias", bias, &[1, heads, tokens, tokens]);
@@ -245,7 +245,7 @@ mod tests {
     use super::*;
 
     fn encoder() -> T5Encoder {
-        let c = sao_core::ModelConfig::foundation1().t5;
+        let c = acetate_core::ModelConfig::foundation1().t5;
         let z = |shape: &[usize]| Tensor {
             shape: shape.to_vec(),
             data: vec![0.0; shape.iter().product()],
