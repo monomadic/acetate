@@ -1,0 +1,8 @@
+/target
+/models
+/out
+*.wav
+*.npy
+*.npz
+*.safetensors
+.DS_Store

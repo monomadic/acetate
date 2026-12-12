@@ -1,0 +1,15 @@
+[package]
+name = "sao-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "T5 encoder, diffusion transformer and Oobleck decoder of Stable Audio Open / Foundation-1 on metal-bridge"
+
+[dependencies]
+sao-core.workspace = true
+metal-bridge.workspace = true
+anyhow.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+rand_distr.workspace = true
+tracing.workspace = true
