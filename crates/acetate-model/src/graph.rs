@@ -180,6 +180,7 @@ pub fn conv1d(
 
 /// `ConvTranspose1d` on `[batch, in, 1, length]`: `w [in, out, 1, k]`,
 /// bias `[1, out, 1, 1]`, result length `out_len`.
+#[allow(clippy::too_many_arguments)]
 pub fn conv_transpose1d(
     g: &Graph,
     x: &Tensor,
