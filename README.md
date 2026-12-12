@@ -119,9 +119,8 @@ cargo clippy --all-targets -- -D warnings
 RUST_LOG=debug cargo run -- cut "..."     # per-stage timing
 ```
 
-The GPU paths need macOS 15+ (fused attention) and compile against metal-bridge's
-`builders-for-audio` branch until [its PR](https://github.com/monomadic/metal-bridge/pull/1)
-merges; then pin a rev in `Cargo.toml`.
+The GPU paths need macOS 15+. `metal-bridge` is pinned by rev in `Cargo.toml`;
+bump it deliberately, since a changed builder is a numerical change.
 
 ## License
 

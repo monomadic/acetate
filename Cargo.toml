@@ -12,8 +12,8 @@ repository = "https://github.com/monomadic/acetate"
 [workspace.dependencies]
 acetate-core = { path = "crates/acetate-core" }
 acetate-model = { path = "crates/acetate-model" }
-# Apple-GPU substrate. Pin a rev once PR #1 (matmul/softmax/sin/square builders) is merged.
-metal-bridge = { git = "https://github.com/monomadic/metal-bridge", branch = "builders-for-audio" }
+# Apple-GPU substrate, pinned to main after the audio builders merged (PR #1).
+metal-bridge = { git = "https://github.com/monomadic/metal-bridge", rev = "303cfbb8e70dd9a9516c839d52f1c7937b0d0755" }
 anyhow = "1"
 thiserror = "2"
 half = { version = "2", features = ["std"] }

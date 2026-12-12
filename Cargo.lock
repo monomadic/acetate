@@ -519,7 +519,7 @@ dependencies = [
 [[package]]
 name = "metal-bridge"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/metal-bridge?branch=builders-for-audio#cf6793173c68f61cdaa9b8ba1506928d1d127dc5"
+source = "git+https://github.com/monomadic/metal-bridge?rev=303cfbb8e70dd9a9516c839d52f1c7937b0d0755#303cfbb8e70dd9a9516c839d52f1c7937b0d0755"
 dependencies = [
  "objc2",
  "objc2-foundation",
