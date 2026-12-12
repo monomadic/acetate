@@ -115,6 +115,12 @@ pub struct Decoder {
     pub output: Conv,
 }
 
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        crate::resident::release(&self.weights());
+    }
+}
+
 impl Decoder {
     /// `snake_logscale`: whether the checkpoint's Snake parameters are
     /// log-scale (`SnakeBeta(alpha_logscale=True)`, the stable-audio-tools
@@ -189,35 +195,35 @@ impl Decoder {
         Ok(me)
     }
 
-    fn register(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            use metal_bridge::resident::register;
-            let conv = |c: &Conv| {
-                register(&c.w.data);
-                if let Some(b) = &c.b {
-                    register(&b.data);
-                }
-            };
-            let snake = |s: &Snake| {
-                register(&s.alpha.data);
-                register(&s.inv_beta.data);
-            };
-            conv(&self.input);
-            for bl in &self.blocks {
-                snake(&bl.snake);
-                register(&bl.up.w.data);
-                register(&bl.up.b.data);
-                for u in &bl.units {
-                    snake(&u.snake1);
-                    conv(&u.conv1);
-                    snake(&u.snake2);
-                    conv(&u.conv2);
-                }
-            }
-            snake(&self.final_snake);
-            conv(&self.output);
+    /// Every tensor the graph feeds.
+    fn weights(&self) -> Vec<&Tensor> {
+        fn conv<'a>(all: &mut Vec<&'a Tensor>, c: &'a Conv) {
+            all.push(&c.w);
+            all.extend(c.b.iter());
         }
+        fn snake<'a>(all: &mut Vec<&'a Tensor>, s: &'a Snake) {
+            all.extend([&s.alpha, &s.inv_beta]);
+        }
+        let mut all = Vec::new();
+        conv(&mut all, &self.input);
+        for bl in &self.blocks {
+            snake(&mut all, &bl.snake);
+            all.extend([&bl.up.w, &bl.up.b]);
+            for u in &bl.units {
+                snake(&mut all, &u.snake1);
+                conv(&mut all, &u.conv1);
+                snake(&mut all, &u.snake2);
+                conv(&mut all, &u.conv2);
+            }
+        }
+        snake(&mut all, &self.final_snake);
+        conv(&mut all, &self.output);
+        all
+    }
+
+    fn register(&self) {
+        // SAFETY: the tensors live in `self` unchanged until `Drop` releases them.
+        unsafe { crate::resident::hold(&self.weights()) }
     }
 
     /// Decode `[latent_dim, frames]` to `[out_channels, frames · ratio]`

@@ -80,6 +80,12 @@ pub struct Dit {
     pub inv_freq: Vec<f32>,
 }
 
+impl Drop for Dit {
+    fn drop(&mut self) {
+        crate::resident::release(&self.weights());
+    }
+}
+
 impl Dit {
     pub fn load(ckpt: &Checkpoint, config: &DitConfig) -> Result<Self> {
         let p = names::DIT;
@@ -188,21 +194,20 @@ impl Dit {
         Ok(me)
     }
 
-    fn register(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            use metal_bridge::resident::register;
-            let mut all: Vec<&Tensor> = vec![
-                &self.preprocess_w,
-                &self.postprocess_w,
-                &self.t_embed_w1,
-                &self.t_embed_w2,
-                &self.g_embed_w1,
-                &self.g_embed_w2,
-                &self.project_in,
-                &self.project_out,
-            ];
-            for o in [
+    /// Every tensor the graph feeds.
+    fn weights(&self) -> Vec<&Tensor> {
+        let mut all: Vec<&Tensor> = vec![
+            &self.preprocess_w,
+            &self.postprocess_w,
+            &self.t_embed_w1,
+            &self.t_embed_w2,
+            &self.g_embed_w1,
+            &self.g_embed_w2,
+            &self.project_in,
+            &self.project_out,
+        ];
+        all.extend(
+            [
                 &self.preprocess_b,
                 &self.postprocess_b,
                 &self.t_embed_b1,
@@ -211,41 +216,42 @@ impl Dit {
                 &self.g_embed_b2,
                 &self.project_in_bias,
                 &self.project_out_bias,
-            ] {
-                if let Some(t) = o {
-                    all.push(t);
-                }
-            }
-            for bl in &self.blocks {
-                all.extend([
-                    &bl.pre_norm,
-                    &bl.self_q,
-                    &bl.self_k,
-                    &bl.self_v,
-                    &bl.self_out,
-                    &bl.cross_norm,
-                    &bl.cross_q,
-                    &bl.cross_k,
-                    &bl.cross_v,
-                    &bl.cross_out,
-                    &bl.ff_norm,
-                    &bl.ff_value,
-                    &bl.ff_value_bias,
-                    &bl.ff_gate,
-                    &bl.ff_gate_bias,
-                    &bl.ff_out,
-                    &bl.ff_out_bias,
-                ]);
-                for o in [&bl.self_out_bias, &bl.cross_out_bias] {
-                    if let Some(t) = o {
-                        all.push(t);
-                    }
-                }
-            }
-            for t in all {
-                register(&t.data);
-            }
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        for bl in &self.blocks {
+            all.extend([
+                &bl.pre_norm,
+                &bl.self_q,
+                &bl.self_k,
+                &bl.self_v,
+                &bl.self_out,
+                &bl.cross_norm,
+                &bl.cross_q,
+                &bl.cross_k,
+                &bl.cross_v,
+                &bl.cross_out,
+                &bl.ff_norm,
+                &bl.ff_value,
+                &bl.ff_value_bias,
+                &bl.ff_gate,
+                &bl.ff_gate_bias,
+                &bl.ff_out,
+                &bl.ff_out_bias,
+            ]);
+            all.extend(
+                [&bl.self_out_bias, &bl.cross_out_bias]
+                    .into_iter()
+                    .flatten(),
+            );
         }
+        all
+    }
+
+    fn register(&self) {
+        // SAFETY: the tensors live in `self` unchanged until `Drop` releases them.
+        unsafe { crate::resident::hold(&self.weights()) }
     }
 
     /// Rotary tables for `positions` tokens: `cos`/`sin` of `pos · inv_freq`,
@@ -391,11 +397,8 @@ impl Dit {
 
                 // Latent in: conv + residual, to tokens, project in, prepend.
                 let x = t("x");
-                let x = b::add(
-                    g,
-                    &conv1d(g, &x, &t("pre_w"), opt_t("pre_b").as_deref(), 1, 0, 1)?,
-                    &x,
-                );
+                let pre = conv1d(g, &x, &t("pre_w"), opt_t("pre_b").as_deref(), 1, 0, 1)?;
+                let x = b::add(g, &pre, &x);
                 let x = b::transpose(g, &b::reshape(g, &x, &[1, io, l]), 1, 2); // [1, L, io]
                 let x = lin(g, &x, "pin_w", "pin_b");
                 let mut x = b::concat(g, &[&*prepend, &*x], 1); // [1, seq, dim]
@@ -443,11 +446,8 @@ impl Dit {
                 let x = b::slice(g, &x, 1, 1, l);
                 let x = lin(g, &x, "pout_w", "pout_b"); // [1, L, io]
                 let x = b::reshape(g, &b::transpose(g, &x, 1, 2), &[1, io, 1, l]);
-                let y = b::add(
-                    g,
-                    &conv1d(g, &x, &t("post_w"), opt_t("post_b").as_deref(), 1, 0, 1)?,
-                    &x,
-                );
+                let post = conv1d(g, &x, &t("post_w"), opt_t("post_b").as_deref(), 1, 0, 1)?;
+                let y = b::add(g, &post, &x);
                 Ok((inputs, vec![y]))
             },
             |_| Ok(f.feeds()),

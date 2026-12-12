@@ -4,7 +4,7 @@
 //! - [`dit`]: the diffusion transformer, one graph per latent length.
 //! - [`decoder`]: the Oobleck decoder.
 //! - [`pipeline`]: load everything, condition, sample, decode.
-//! - [`feeds`], [`graph`]: plumbing shared by the three.
+//! - [`feeds`], [`graph`], [`resident`]: plumbing shared by the three.
 //!
 //! Everything compiles on every platform; the GPU paths return
 //! `metal_bridge::Error::Unsupported` off macOS.
@@ -14,6 +14,7 @@ pub mod dit;
 pub mod feeds;
 pub mod graph;
 pub mod pipeline;
+pub mod resident;
 pub mod t5;
 
 pub use pipeline::{LoadOptions, Model, Output, Request};

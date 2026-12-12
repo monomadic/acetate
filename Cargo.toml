@@ -5,9 +5,7 @@ members = ["crates/acetate-core", "crates/acetate-model", "crates/acetate"]
 [workspace.package]
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/monomadic/acetate"
 
 [workspace.dependencies]
 acetate-core = { path = "crates/acetate-core" }

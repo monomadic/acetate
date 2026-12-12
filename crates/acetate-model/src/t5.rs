@@ -32,6 +32,12 @@ pub struct T5Layer {
     pub wo: Tensor,
 }
 
+impl Drop for T5Encoder {
+    fn drop(&mut self) {
+        crate::resident::release(&self.weights());
+    }
+}
+
 impl T5Encoder {
     pub fn load(ckpt: &Checkpoint, config: &T5Config) -> Result<Self> {
         let d = config.d_model;
@@ -74,28 +80,28 @@ impl T5Encoder {
         Ok(me)
     }
 
-    /// Keep every weight resident on the device (no-op off macOS).
-    fn register(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            use metal_bridge::resident::register;
-            register(&self.relative_bias.data);
-            register(&self.final_norm.data);
-            for l in &self.layers {
-                for t in [
-                    &l.attn_norm,
-                    &l.q,
-                    &l.k,
-                    &l.v,
-                    &l.o,
-                    &l.ff_norm,
-                    &l.wi,
-                    &l.wo,
-                ] {
-                    register(&t.data);
-                }
-            }
+    /// Every tensor the graph feeds (not the embedding table, which is
+    /// gathered on the host).
+    fn weights(&self) -> Vec<&Tensor> {
+        let mut all = vec![&self.relative_bias, &self.final_norm];
+        for l in &self.layers {
+            all.extend([
+                &l.attn_norm,
+                &l.q,
+                &l.k,
+                &l.v,
+                &l.o,
+                &l.ff_norm,
+                &l.wi,
+                &l.wo,
+            ]);
         }
+        all
+    }
+
+    fn register(&self) {
+        // SAFETY: the tensors live in `self` unchanged until `Drop` releases them.
+        unsafe { crate::resident::hold(&self.weights()) }
     }
 
     /// Host gather: `[tokens, d_model]` rows of the embedding table.
