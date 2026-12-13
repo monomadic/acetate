@@ -18,11 +18,11 @@ use std::f32::consts::PI;
 pub struct NumberEmbedder {
     pub min_val: f32,
     pub max_val: f32,
-    /// `embedding.sinusoidal.weights` — `[128]`.
+    /// `embedding.0.weights` — `[128]`.
     pub frequencies: Vec<f32>,
-    /// `embedding.to_out.weight` — `[features, 257]`, row-major.
+    /// `embedding.1.weight` — `[features, 257]`, row-major.
     pub weight: Vec<f32>,
-    /// `embedding.to_out.bias` — `[features]`.
+    /// `embedding.1.bias` — `[features]`.
     pub bias: Vec<f32>,
 }
 
@@ -31,9 +31,10 @@ impl NumberEmbedder {
         self.bias.len()
     }
 
-    /// `(value − min) / (max − min)`, clamped, as `NumberConditioner.forward`.
+    /// Clamp to `[min, max]`, then `(value − min) / (max − min)`, in
+    /// `NumberConditioner.forward`'s order.
     pub fn normalise(&self, value: f32) -> f32 {
-        ((value - self.min_val) / (self.max_val - self.min_val)).clamp(0.0, 1.0)
+        (value.clamp(self.min_val, self.max_val) - self.min_val) / (self.max_val - self.min_val)
     }
 
     pub fn fourier(&self, x: f32) -> Vec<f32> {

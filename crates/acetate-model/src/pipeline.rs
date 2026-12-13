@@ -59,13 +59,15 @@ impl Model {
         let t5 = T5Encoder::load(&t5_ckpt, &config.t5).context("T5 encoder weights")?;
         let number = |id: &str| -> Result<NumberEmbedder> {
             let p = names::number_embedder(id);
-            let freqs = main.get(&format!("{p}.sinusoidal.weights"))?;
+            // `TimePositionalEmbedding`: Sequential(LearnedPositionalEmbedding,
+            // Linear(dim + 1, features)), so `.0.weights` and `.1.{weight,bias}`.
+            let freqs = main.get(&format!("{p}.0.weights"))?;
             let half = freqs.data.len();
             let w = main.expect(
-                &format!("{p}.to_out.weight"),
+                &format!("{p}.1.weight"),
                 &[config.number_cond.features, 2 * half + 1],
             )?;
-            let b = main.expect(&format!("{p}.to_out.bias"), &[config.number_cond.features])?;
+            let b = main.expect(&format!("{p}.1.bias"), &[config.number_cond.features])?;
             Ok(NumberEmbedder {
                 min_val: config.number_cond.min_val,
                 max_val: config.number_cond.max_val,

@@ -122,6 +122,12 @@ Known differences from the reference, by design until proven otherwise:
 - `dpmpp3m-sde` uses a plain Gaussian noise sampler, not torchsde's Brownian tree.
 - Self-attention is staged (matmul/softmax/matmul). If the reference used the fused
   MPS SDPA kernel, switch to `build::attention` — the choice is one line in `dit.rs`.
+- Cross-attention masks padded prompt tokens. Current stable-audio-tools
+  (`DiffusionTransformer.forward`) sets `cross_attn_cond_mask = None` ("temporarily
+  disabling conditioning masks"), so the reference attends to the zeroed padding rows.
+  Check against the installed version at DiT step 0; if it matches upstream, drop the mask.
+- T5 runs in f32. stable-audio-tools' `T5Conditioner` loads the encoder with
+  `.to(torch.float16)`, so expect step 2 to differ until the T5 graph runs in f16.
 
 ## Where it goes next
 
