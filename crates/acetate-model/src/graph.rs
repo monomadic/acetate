@@ -16,14 +16,16 @@ use metal_bridge::Result;
 
 pub type T = Retained<Tensor>;
 
-/// `F.layer_norm(x, (width,), weight=gamma, bias=None, eps)` over the last
+/// `F.layer_norm(x, (width,), weight=gamma, bias=beta, eps)` over the last
 /// axis: `mean`, `variance`, `normalization` (the op PyTorch-MPS emits).
-pub fn layer_norm(g: &Graph, x: &Tensor, gamma: &Tensor, eps: f32) -> T {
+/// stable-audio-tools' `LayerNorm` always passes its `beta` (a zero buffer
+/// when `bias=False`), so the DiT feeds it.
+pub fn layer_norm(g: &Graph, x: &Tensor, gamma: &Tensor, beta: Option<&Tensor>, eps: f32) -> T {
     let rank = b::shape(x).len();
     let axes = [rank - 1];
     let m = b::mean(g, x, &axes);
     let v = b::variance(g, x, &axes);
-    b::normalization(g, x, &m, &v, Some(gamma), None, eps)
+    b::normalization(g, x, &m, &v, Some(gamma), beta, eps)
 }
 
 /// T5's `T5LayerNorm`: `x * rsqrt(mean(x²) + eps) * weight` (no centring).
@@ -95,15 +97,16 @@ pub fn staged_attention(
     b::matmul(g, &p, v)
 }
 
-/// Rotary embedding on the first `rot_dim` entries of each head, interleaved
-/// pairs `(x₀,x₁),(x₂,x₃),…` as lucidrains' `rotate_half` with `(d r), r=2`:
-/// `even' = even·cos − odd·sin`, `odd' = odd·cos + even·sin`; the remaining
-/// `dim − rot_dim` entries pass through. `cos`/`sin` are `[tokens, rot_dim/2]`
-/// feeds (`t · inv_freq`, computed on the host).
+/// Rotary embedding on the first `rot_dim` entries of each head, as
+/// stable-audio-tools' `apply_rotary_pos_emb` with its `rotate_half`
+/// (`'... (j d) -> ... j d', j = 2`): the rotated span splits into halves
+/// `x₁ = [0, rot/2)`, `x₂ = [rot/2, rot)`, and with `freqs = cat(f, f)`
+/// `out = [x₁·cos − x₂·sin, x₂·cos + x₁·sin]`. The remaining `dim − rot_dim`
+/// entries pass through. `cos`/`sin` are `[tokens, rot_dim/2]` feeds
+/// (`t · inv_freq`, computed on the host).
 ///
-/// `slice` ×3, `reshape` to pairs, `slice` ×2, `multiply` ×4,
-/// `subtract`/`add`, `stack`, `reshape`, `concat`.
-pub fn rope_interleaved(
+/// `slice` ×3, `multiply` ×4, `subtract`/`add`, `concat` ×2.
+pub fn rope_half(
     g: &Graph,
     x: &Tensor, // [b, heads, tokens, dim]
     cos: &Tensor,
@@ -111,31 +114,19 @@ pub fn rope_interleaved(
     rot_dim: usize,
 ) -> T {
     let s = b::shape(x);
-    let (bsz, heads, tokens, dim) = (s[0], s[1], s[2], s[3]);
-    let pairs = rot_dim / 2;
-    let head = b::slice(g, x, 3, 0, rot_dim);
-    let head = b::reshape(g, &head, &[bsz, heads, tokens, pairs, 2]);
-    let even = b::reshape(
-        g,
-        &b::slice(g, &head, 4, 0, 1),
-        &[bsz, heads, tokens, pairs],
-    );
-    let odd = b::reshape(
-        g,
-        &b::slice(g, &head, 4, 1, 1),
-        &[bsz, heads, tokens, pairs],
-    );
-    let cos = b::reshape(g, cos, &[1, 1, tokens, pairs]);
-    let sin = b::reshape(g, sin, &[1, 1, tokens, pairs]);
-    let even_out = b::subtract(g, &b::multiply(g, &even, &cos), &b::multiply(g, &odd, &sin));
-    let odd_out = b::add(g, &b::multiply(g, &odd, &cos), &b::multiply(g, &even, &sin));
-    let rotated = b::stack(g, &[&*even_out, &*odd_out], 4); // [b, h, t, pairs, 2]
-    let rotated = b::reshape(g, &rotated, &[bsz, heads, tokens, rot_dim]);
+    let (tokens, dim) = (s[2], s[3]);
+    let half = rot_dim / 2;
+    let x1 = b::slice(g, x, 3, 0, half);
+    let x2 = b::slice(g, x, 3, half, half);
+    let cos = b::reshape(g, cos, &[1, 1, tokens, half]);
+    let sin = b::reshape(g, sin, &[1, 1, tokens, half]);
+    let first = b::subtract(g, &b::multiply(g, &x1, &cos), &b::multiply(g, &x2, &sin));
+    let second = b::add(g, &b::multiply(g, &x2, &cos), &b::multiply(g, &x1, &sin));
     if rot_dim == dim {
-        rotated
+        b::concat(g, &[&*first, &*second], 3)
     } else {
         let tail = b::slice(g, x, 3, rot_dim, dim - rot_dim);
-        b::concat(g, &[&*rotated, &*tail], 3)
+        b::concat(g, &[&*first, &*second, &*tail], 3)
     }
 }
 

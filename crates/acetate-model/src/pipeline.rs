@@ -57,27 +57,8 @@ impl Model {
         let t5_ckpt = Checkpoint::open(&files.t5_weights)?;
         let tokenizer = Tokenizer::load(&files.t5_tokenizer, config.t5.max_length)?;
         let t5 = T5Encoder::load(&t5_ckpt, &config.t5).context("T5 encoder weights")?;
-        let number = |id: &str| -> Result<NumberEmbedder> {
-            let p = names::number_embedder(id);
-            // `TimePositionalEmbedding`: Sequential(LearnedPositionalEmbedding,
-            // Linear(dim + 1, features)), so `.0.weights` and `.1.{weight,bias}`.
-            let freqs = main.get(&format!("{p}.0.weights"))?;
-            let half = freqs.data.len();
-            let w = main.expect(
-                &format!("{p}.1.weight"),
-                &[config.number_cond.features, 2 * half + 1],
-            )?;
-            let b = main.expect(&format!("{p}.1.bias"), &[config.number_cond.features])?;
-            Ok(NumberEmbedder {
-                min_val: config.number_cond.min_val,
-                max_val: config.number_cond.max_val,
-                frequencies: freqs.data,
-                weight: w.data,
-                bias: b.data,
-            })
-        };
-        let seconds_start = number("seconds_start")?;
-        let seconds_total = number("seconds_total")?;
+        let seconds_start = load_number_embedder(&main, &config, "seconds_start")?;
+        let seconds_total = load_number_embedder(&main, &config, "seconds_total")?;
         let dit = Dit::load(&main, &config.dit).context("DiT weights")?;
         let decoder = Decoder::load(&main, &config.decoder, opts.snake_logscale)
             .context("decoder weights")?;
@@ -106,6 +87,31 @@ impl Model {
     }
 }
 
+/// One `NumberConditioner`'s embedder. `NumberEmbedder.embedding` is
+/// `TimePositionalEmbedding`: `Sequential(LearnedPositionalEmbedding,
+/// Linear(dim + 1, features))`, so `.0.weights` and `.1.{weight,bias}`.
+pub fn load_number_embedder(
+    main: &Checkpoint,
+    config: &ModelConfig,
+    id: &str,
+) -> Result<NumberEmbedder> {
+    let p = names::number_embedder(id);
+    let freqs = main.get(&format!("{p}.0.weights"))?;
+    let half = freqs.data.len();
+    let w = main.expect(
+        &format!("{p}.1.weight"),
+        &[config.number_cond.features, 2 * half + 1],
+    )?;
+    let b = main.expect(&format!("{p}.1.bias"), &[config.number_cond.features])?;
+    Ok(NumberEmbedder {
+        min_val: config.number_cond.min_val,
+        max_val: config.number_cond.max_val,
+        frequencies: freqs.data,
+        weight: w.data,
+        bias: b.data,
+    })
+}
+
 /// The DiT with classifier-free guidance, as the sampler's model.
 pub struct GuidedDit<'a> {
     pub dit: &'a Dit,
@@ -113,7 +119,6 @@ pub struct GuidedDit<'a> {
     pub context: Vec<f32>,
     pub null_context: Vec<f32>,
     pub ctx_tokens: usize,
-    pub context_bias: Vec<f32>,
     pub global_cond: Vec<f32>,
     pub cfg_scale: f32,
     pub cfg_rescale: f32,
@@ -127,14 +132,13 @@ impl<'a> GuidedDit<'a> {
         cond: &Conditioning,
         sampler: &SamplerConfig,
     ) -> Self {
-        let (context, mask, ctx_tokens) = cond.cross_attention_context();
+        let (context, _mask, ctx_tokens) = cond.cross_attention_context();
         Self {
             dit,
             latent_len,
             null_context: vec![0.0; context.len()],
             context,
             ctx_tokens,
-            context_bias: Dit::context_bias(&mask),
             global_cond: cond.global(),
             cfg_scale: sampler.cfg_scale,
             cfg_rescale: sampler.cfg_rescale,
@@ -151,7 +155,6 @@ impl<'a> GuidedDit<'a> {
             global_cond: &self.global_cond,
             context,
             ctx_tokens: self.ctx_tokens,
-            context_bias: &self.context_bias,
         })
     }
 }
