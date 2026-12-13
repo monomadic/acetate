@@ -11,5 +11,4 @@ metal-bridge.workspace = true
 anyhow.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
-rand_distr.workspace = true
 tracing.workspace = true

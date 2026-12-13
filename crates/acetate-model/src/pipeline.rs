@@ -205,15 +205,10 @@ impl Model {
         let seconds_total = req.seconds.ceil();
         progress("conditioning", 0, 1);
         let cond = self.condition(&req.prompt, seconds_total)?;
-        let latent = c.dit.io_channels * frames;
 
-        // Standard-normal latent noise from the seed.
+        // torch.manual_seed(seed); torch.randn([1, 64, L]) on MPS.
+        let noise = crate::noise::initial(req.seed, c.dit.io_channels, frames)?;
         use rand::SeedableRng;
-        use rand_distr::{Distribution, StandardNormal};
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(req.seed);
-        let noise: Vec<f32> = (0..latent)
-            .map(|_| StandardNormal.sample(&mut rng))
-            .collect();
         let mut sde_noise =
             sampler::GaussianNoise(rand_chacha::ChaCha8Rng::seed_from_u64(req.seed ^ 0x5eed));
 

@@ -65,7 +65,8 @@ length and the crop; put them in the prompt too so the model agrees.
 3. Cross-attention context = `[prompt tokens; start; total]` (130 tokens, padding masked);
    global conditioning = `[start; total]` (1536).
 4. Latent canvas `[64, L]`, `L = ⌈seconds · 44100 / 2048⌉` (or the full window with
-   `--full-window`), seeded Gaussian noise × σ₀.
+   `--full-window`), noise × σ₀. The noise is MPS `torch.randn` after
+   `torch.manual_seed(seed)`, drawn through metal-bridge's Philox generator contract.
 5. k-diffusion loop (σ 500 → 0.3, polyexponential, ρ = 1): each step runs the DiT twice
    (conditional, and unconditional with a zeroed context), combines with CFG, converts
    v → denoised with `VDenoiser` scalings.
@@ -82,23 +83,24 @@ other ports were. The order of work:
 2. `acetate t5 "<prompt>" --out t5.f32` and `cmp` against `ref/t5.f32`. Expect ULP-level
    differences at first from the host-side embedding gather — none, ideally, since
    it's a copy.
-3. Number embedders: compare `seconds_*.f32`. These run on the host (`sin`/`cos`/matmul
+3. Initial noise: `acetate noise --seed <seed> --frames <latent_len from ref/meta.json>`
+   and `cmp` against `ref/noise.f32`. Expect zero differences on the same macOS build;
+   Apple does not promise the MPSGraph random stream across OS releases.
+4. Number embedders: compare `seconds_*.f32`. These run on the host (`sin`/`cos`/matmul
    in f32), so they may differ in the last bit from MPS; if so, move them into a
    graph with `build::{sin, cos, linear}`.
-4. DiT step 0: feed `ref/dit_in_000.f32` and the conditioning through `Dit::predict`,
+5. DiT step 0: feed `ref/dit_in_000.f32` and the conditioning through `Dit::predict`,
    compare with `ref/dit_v_cond_000.f32`. This is where the real traps live
    (rotary layout, GLU split order, KV-head repeat order, LayerNorm op, fused vs
    staged attention). Fix one at a time; the metal-bridge playbook applies.
-5. Full sampler with `--sampler dpmpp2m`: compare `latents.f32`.
-6. Decoder: compare `audio.f32` (Snake log-scale flag, weight-norm fold order,
+6. Full sampler with `--sampler dpmpp2m`: compare `latents.f32`.
+7. Decoder: compare `audio.f32` (Snake log-scale flag, weight-norm fold order,
    transposed-conv padding).
-7. Only then listen.
+8. Only then listen.
 
 Known differences from the reference, by design until proven otherwise:
 
 - `dpmpp3m-sde` uses a plain Gaussian noise sampler, not torchsde's Brownian tree.
-- Initial noise is ChaCha-seeded, not `torch.randn`. metal-bridge's Philox RNG can
-  reproduce PyTorch-MPS draws exactly; wire it in once the deterministic path matches.
 - Self-attention is staged (matmul/softmax/matmul). If the reference used the fused
   MPS SDPA kernel, switch to `build::attention` — the choice is one line in `dit.rs`.
 

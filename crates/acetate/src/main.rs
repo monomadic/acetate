@@ -64,6 +64,20 @@ enum Command {
         #[arg(long, default_value = "t5.f32")]
         out: PathBuf,
     },
+    /// Write the initial latent noise (`torch.manual_seed` + `torch.randn` on
+    /// MPS) as little-endian f32, to compare with `ref/noise.f32`.
+    Noise {
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Latent frames (`latent_len` in `ref/meta.json`); defaults to
+        /// `--seconds` rounded up to the autoencoder hop.
+        #[arg(long)]
+        frames: Option<usize>,
+        #[arg(long, default_value_t = 7.5)]
+        seconds: f32,
+        #[arg(long, default_value = "noise.f32")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -119,6 +133,12 @@ fn main() -> Result<()> {
         Command::Inspect { file, grep } => inspect(&file, grep.as_deref()),
         Command::Models => models(&cli.models),
         Command::T5 { prompt, out } => t5(&cli.models, cli.arch.config(), &prompt, &out),
+        Command::Noise {
+            seed,
+            frames,
+            seconds,
+            out,
+        } => noise(cli.arch.config(), seed, frames, seconds, &out),
         Command::Cut(args) => cut(&cli.models, cli.arch.config(), args),
     }
 }
@@ -172,6 +192,25 @@ fn t5(dir: &PathBuf, config: ModelConfig, prompt: &str, out: &PathBuf) -> Result
         out.display(),
         enc.ids.len(),
         e.len() / enc.ids.len()
+    );
+    Ok(())
+}
+
+fn noise(
+    config: ModelConfig,
+    seed: u64,
+    frames: Option<usize>,
+    seconds: f32,
+    out: &PathBuf,
+) -> Result<()> {
+    let frames = frames.unwrap_or_else(|| config.latent_len_for_seconds(seconds));
+    let channels = config.dit.io_channels;
+    let n = acetate_model::noise::initial(seed, channels, frames)?;
+    let bytes: Vec<u8> = n.iter().flat_map(|v| v.to_le_bytes()).collect();
+    std::fs::write(out, bytes).with_context(|| out.display().to_string())?;
+    println!(
+        "wrote {} ({channels} × {frames} f32, seed {seed})",
+        out.display()
     );
     Ok(())
 }

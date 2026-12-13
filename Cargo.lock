@@ -44,7 +44,6 @@ dependencies = [
  "metal-bridge",
  "rand",
  "rand_chacha",
- "rand_distr",
  "tracing",
 ]
 
