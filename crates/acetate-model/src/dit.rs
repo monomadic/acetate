@@ -4,6 +4,7 @@
 //! Forward, for one denoising step:
 //! ```text
 //! x [1, 64, L]            latent, already scaled by c_in
+//! ctx = to_cond_embed(ctx)  Linear, SiLU, Linear (768 → 768, no bias)
 //! x = preprocess_conv(x) + x
 //! x = project_in(x)                                   [1, L, 1536]
 //! g = to_global_embed(global_cond) + to_timestep_embed(fourier(t))
@@ -70,6 +71,12 @@ pub struct Dit {
     pub g_embed_b1: Option<Tensor>,
     pub g_embed_w2: Tensor,
     pub g_embed_b2: Option<Tensor>,
+    /// `to_cond_embed`: the cross-attention context MLP, applied once to the
+    /// context before every block reads it.
+    pub c_embed_w1: Tensor,
+    pub c_embed_b1: Option<Tensor>,
+    pub c_embed_w2: Tensor,
+    pub c_embed_b2: Option<Tensor>,
     pub project_in: Tensor,
     pub project_in_bias: Option<Tensor>,
     pub project_out: Tensor,
@@ -92,6 +99,12 @@ impl Dit {
         let (io, dim, ctx) = (config.io_channels, config.embed_dim, config.cond_token_dim);
         let inner = config.ff_inner_dim();
         let kv_inner = config.cross_kv_heads() * config.head_dim();
+        // With project_cond_tokens the context would widen to embed_dim and
+        // the cross-attention KV shapes with it; the pinned configs don't.
+        anyhow::ensure!(
+            !config.project_cond_tokens,
+            "project_cond_tokens = true is not supported"
+        );
 
         let conv = |name: &str| -> Result<Tensor> {
             // Conv1d weight [out, in, 1] → [out, in, 1, 1] for the 2-D path.
@@ -182,6 +195,10 @@ impl Dit {
             g_embed_b1: maybe(ckpt, &format!("{p}.to_global_embed.0.bias"), &[dim])?,
             g_embed_w2: ckpt.expect(&format!("{p}.to_global_embed.2.weight"), &[dim, dim])?,
             g_embed_b2: maybe(ckpt, &format!("{p}.to_global_embed.2.bias"), &[dim])?,
+            c_embed_w1: ckpt.expect(&format!("{p}.to_cond_embed.0.weight"), &[ctx, ctx])?,
+            c_embed_b1: maybe(ckpt, &format!("{p}.to_cond_embed.0.bias"), &[ctx])?,
+            c_embed_w2: ckpt.expect(&format!("{p}.to_cond_embed.2.weight"), &[ctx, ctx])?,
+            c_embed_b2: maybe(ckpt, &format!("{p}.to_cond_embed.2.bias"), &[ctx])?,
             project_in: ckpt.expect(&format!("{p}.transformer.project_in.weight"), &[dim, io])?,
             project_in_bias: maybe(ckpt, &format!("{p}.transformer.project_in.bias"), &[dim])?,
             project_out: ckpt.expect(&format!("{p}.transformer.project_out.weight"), &[io, dim])?,
@@ -203,6 +220,8 @@ impl Dit {
             &self.t_embed_w2,
             &self.g_embed_w1,
             &self.g_embed_w2,
+            &self.c_embed_w1,
+            &self.c_embed_w2,
             &self.project_in,
             &self.project_out,
         ];
@@ -214,6 +233,8 @@ impl Dit {
                 &self.t_embed_b2,
                 &self.g_embed_b1,
                 &self.g_embed_b2,
+                &self.c_embed_b1,
+                &self.c_embed_b2,
                 &self.project_in_bias,
                 &self.project_out_bias,
             ]
@@ -342,6 +363,10 @@ impl Dit {
         f.push_opt("ge_b1", &self.g_embed_b1, &[dim]);
         f.push_tensor("ge_w2", &self.g_embed_w2, &[dim, dim]);
         f.push_opt("ge_b2", &self.g_embed_b2, &[dim]);
+        f.push_tensor("ce_w1", &self.c_embed_w1, &[ctx_w, ctx_w]);
+        f.push_opt("ce_b1", &self.c_embed_b1, &[ctx_w]);
+        f.push_tensor("ce_w2", &self.c_embed_w2, &[ctx_w, ctx_w]);
+        f.push_opt("ce_b2", &self.c_embed_b2, &[ctx_w]);
         f.push_tensor("pin_w", &self.project_in, &[dim, io]);
         f.push_opt("pin_b", &self.project_in_bias, &[dim]);
         f.push_tensor("pout_w", &self.project_out, &[io, dim]);
@@ -403,7 +428,9 @@ impl Dit {
                 let x = lin(g, &x, "pin_w", "pin_b");
                 let mut x = b::concat(g, &[&*prepend, &*x], 1); // [1, seq, dim]
 
-                let ctx = t("ctx");
+                // to_cond_embed on the context tokens.
+                let ctx = lin(g, &t("ctx"), "ce_w1", "ce_b1");
+                let ctx = lin(g, &b::silu(g, &ctx), "ce_w2", "ce_b2");
                 let ctx_bias = t("ctx_bias");
                 let scale = 1.0 / (hd as f64).sqrt();
                 for i in 0..depth {
