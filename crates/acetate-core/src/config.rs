@@ -71,9 +71,12 @@ impl DitConfig {
     pub fn head_dim(&self) -> usize {
         self.embed_dim / self.num_heads
     }
-    /// SwiGLU inner width used by stable-audio-tools: `int(dim * 4 * 2 / 3)`.
+    /// SwiGLU inner width: stable-audio-tools' `FeedForward` uses
+    /// `inner_dim = int(dim * mult)` with `mult = 4` and no ⅔ GLU correction,
+    /// so 6144 for 1536 (`models/transformer.py`). This is what gives the DiT
+    /// its ~1.05 B parameters.
     pub fn ff_inner_dim(&self) -> usize {
-        (self.embed_dim * 4 * 2) / 3
+        self.embed_dim * 4
     }
     /// Cross-attention keys/values use 12 heads of 64 for 24 query heads
     /// (diffusers: `num_key_value_attention_heads = 12`); each KV head serves
@@ -175,7 +178,7 @@ mod tests {
         let c = ModelConfig::foundation1();
         assert_eq!(c.decoder.downsampling_ratio(), 2048);
         assert_eq!(c.dit.head_dim(), 64);
-        assert_eq!(c.dit.ff_inner_dim(), 4096);
+        assert_eq!(c.dit.ff_inner_dim(), 6144);
         assert_eq!(c.dit.cross_kv_heads(), 12);
         assert_eq!(c.native_latent_len(), 431); // 882000 / 2048 rounded up
         assert_eq!(c.latent_len_for_seconds(7.5), 162);

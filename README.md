@@ -21,7 +21,7 @@ See [Validation](#validation) for the plan; nothing in this README claims parity
 | Crate | Does |
 |---|---|
 | `acetate-core` | The pinned architecture, safetensors loading with shape checks and weight-norm folding, T5 tokenisation, number/timestep embedders, k-diffusion v-objective samplers (Euler, DPM++ 2M, DPM++ 3M SDE), WAV out and bar trimming. Pure Rust, tested on any OS. |
-| `acetate-model` | T5-base encoder, the 24-block DiT (rotary self-attention, grouped-KV masked cross-attention, SwiGLU, prepended global token), and the Oobleck decoder (Snake, weight-normed transposed and dilated convolutions), each as one whole-model `metal-bridge` graph with device-resident weights. Plus the pipeline that wires them with classifier-free guidance. |
+| `acetate-model` | T5-base encoder, the 24-block DiT (fused-QKV rotary self-attention, grouped-KV cross-attention, SwiGLU, prepended global token), and the Oobleck decoder (Snake, weight-normed transposed and dilated convolutions), each as one whole-model `metal-bridge` graph with device-resident weights. Plus the pipeline that wires them with classifier-free guidance. |
 | `acetate` | `acetate cut` (alias `gen`), `acetate inspect`, `acetate models`, `acetate t5`. |
 | `tools/dump_reference.py` | Dumps every intermediate from the PyTorch model so each Rust stage can be diffed byte for byte. |
 
@@ -81,7 +81,8 @@ length and the crop; put them in the prompt too so the model agrees.
 
 1. Tokenise (T5, padded to 128) → T5 encoder graph → `[128, 768]`, padding rows zeroed.
 2. `seconds_start = 0`, `seconds_total = ⌈seconds⌉` → Fourier number embedders → two `[768]` tokens.
-3. Cross-attention context = `[prompt tokens; start; total]` (130 tokens, padding masked);
+3. Cross-attention context = `[prompt tokens; start; total]` (130 tokens; padding rows zeroed,
+   not masked, as upstream), through `to_cond_embed`;
    global conditioning = `[start; total]` (1536).
 4. Latent canvas `[64, L]`, `L = ⌈seconds · 44100 / 2048⌉` (or the full window with
    `--full-window`), noise × σ₀. The noise is MPS `torch.randn` after
@@ -122,10 +123,6 @@ Known differences from the reference, by design until proven otherwise:
 - `dpmpp3m-sde` uses a plain Gaussian noise sampler, not torchsde's Brownian tree.
 - Self-attention is staged (matmul/softmax/matmul). If the reference used the fused
   MPS SDPA kernel, switch to `build::attention` — the choice is one line in `dit.rs`.
-- Cross-attention masks padded prompt tokens. Current stable-audio-tools
-  (`DiffusionTransformer.forward`) sets `cross_attn_cond_mask = None` ("temporarily
-  disabling conditioning masks"), so the reference attends to the zeroed padding rows.
-  Check against the installed version at DiT step 0; if it matches upstream, drop the mask.
 - T5 runs in f32. stable-audio-tools' `T5Conditioner` loads the encoder with
   `.to(torch.float16)`, so expect step 2 to differ until the T5 graph runs in f16.
 

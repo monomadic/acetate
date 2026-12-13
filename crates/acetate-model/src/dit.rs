@@ -10,8 +10,8 @@
 //! g = to_global_embed(global_cond) + to_timestep_embed(fourier(t))
 //! x = concat([g, x])                                  [1, L+1, 1536]
 //! for each block:
-//!     x += self_attn(pre_norm(x))          rotary on the first 32 of 64 dims
-//!     x += cross_attn(cross_norm(x), ctx)  12 KV heads → 24 Q heads, masked
+//!     x += self_attn(pre_norm(x))          fused to_qkv, rotary on dims 0..32
+//!     x += cross_attn(cross_norm(x), ctx)  12 KV heads → 24 Q heads, no mask
 //!     x += ff(ff_norm(x))                  SwiGLU
 //! x = project_out(x[1:])                              [1, L, 64]
 //! v = postprocess_conv(x) + x
@@ -19,7 +19,7 @@
 //! One whole-model graph per latent length, weights resident on the device.
 
 use acetate_core::config::DitConfig;
-use acetate_core::weights::{names, split_glu, split_kv, Checkpoint, Tensor};
+use acetate_core::weights::{names, split_glu, split_kv, split_rows, Checkpoint, Tensor};
 use anyhow::{Context, Result};
 
 /// Optional bias: many of this model's linears are `bias=False`, and the
@@ -34,18 +34,21 @@ fn maybe(ckpt: &Checkpoint, name: &str, shape: &[usize]) -> Result<Option<Tensor
 
 pub struct Block {
     pub pre_norm: Tensor,
+    pub pre_norm_beta: Option<Tensor>,
     pub self_q: Tensor,
     pub self_k: Tensor,
     pub self_v: Tensor,
     pub self_out: Tensor,
     pub self_out_bias: Option<Tensor>,
     pub cross_norm: Tensor,
+    pub cross_norm_beta: Option<Tensor>,
     pub cross_q: Tensor,
     pub cross_k: Tensor,
     pub cross_v: Tensor,
     pub cross_out: Tensor,
     pub cross_out_bias: Option<Tensor>,
     pub ff_norm: Tensor,
+    pub ff_norm_beta: Option<Tensor>,
     pub ff_value: Tensor,
     pub ff_value_bias: Tensor,
     pub ff_gate: Tensor,
@@ -122,8 +125,11 @@ impl Dit {
         let mut blocks = Vec::with_capacity(config.depth);
         for i in 0..config.depth {
             let l = names::layer(i);
-            let self_kv = ckpt.expect(&format!("{l}.self_attn.to_kv.weight"), &[2 * dim, dim])?;
-            let (self_k, self_v) = split_kv(&self_kv)?;
+            // Self-attention is one fused projection, chunked q, k, v.
+            let qkv = ckpt.expect(&format!("{l}.self_attn.to_qkv.weight"), &[3 * dim, dim])?;
+            let [self_q, self_k, self_v]: [Tensor; 3] = split_rows(&qkv, 3)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("{l}: to_qkv split"))?;
             let cross_kv = ckpt.expect(
                 &format!("{l}.cross_attn.to_kv.weight"),
                 &[2 * kv_inner, ctx],
@@ -144,18 +150,21 @@ impl Dit {
             let out_bias_name = out_name.replace(".weight", ".bias");
             blocks.push(Block {
                 pre_norm: ckpt.expect(&format!("{l}.pre_norm.gamma"), &[dim])?,
-                self_q: ckpt.expect(&format!("{l}.self_attn.to_q.weight"), &[dim, dim])?,
+                pre_norm_beta: maybe(ckpt, &format!("{l}.pre_norm.beta"), &[dim])?,
+                self_q,
                 self_k,
                 self_v,
                 self_out: ckpt.expect(&format!("{l}.self_attn.to_out.weight"), &[dim, dim])?,
                 self_out_bias: maybe(ckpt, &format!("{l}.self_attn.to_out.bias"), &[dim])?,
                 cross_norm: ckpt.expect(&format!("{l}.cross_attend_norm.gamma"), &[dim])?,
+                cross_norm_beta: maybe(ckpt, &format!("{l}.cross_attend_norm.beta"), &[dim])?,
                 cross_q: ckpt.expect(&format!("{l}.cross_attn.to_q.weight"), &[dim, dim])?,
                 cross_k,
                 cross_v,
                 cross_out: ckpt.expect(&format!("{l}.cross_attn.to_out.weight"), &[dim, dim])?,
                 cross_out_bias: maybe(ckpt, &format!("{l}.cross_attn.to_out.bias"), &[dim])?,
                 ff_norm: ckpt.expect(&format!("{l}.ff_norm.gamma"), &[dim])?,
+                ff_norm_beta: maybe(ckpt, &format!("{l}.ff_norm.beta"), &[dim])?,
                 ff_value,
                 ff_value_bias,
                 ff_gate,
@@ -170,9 +179,17 @@ impl Dit {
             &[config.timestep_features_dim / 2, 1],
         )?;
         let rot_dim = (config.head_dim() / 2).max(32);
-        let inv_freq: Vec<f32> = (0..rot_dim / 2)
-            .map(|i| 1.0 / 10_000f32.powf((2 * i) as f32 / rot_dim as f32))
-            .collect();
+        // The checkpoint stores the rotary buffer (F16 in Foundation-1), and
+        // `load_state_dict` copies it over the computed one, so the
+        // reference rotates with the stored values. Compute only if absent.
+        let inv_freq_name = format!("{p}.transformer.rotary_pos_emb.inv_freq");
+        let inv_freq: Vec<f32> = if ckpt.contains(&inv_freq_name) {
+            ckpt.expect(&inv_freq_name, &[rot_dim / 2])?.data
+        } else {
+            (0..rot_dim / 2)
+                .map(|i| 1.0 / 10_000f32.powf((2 * i) as f32 / rot_dim as f32))
+                .collect()
+        };
 
         let me = Self {
             config: config.clone(),
@@ -262,9 +279,15 @@ impl Dit {
                 &bl.ff_out_bias,
             ]);
             all.extend(
-                [&bl.self_out_bias, &bl.cross_out_bias]
-                    .into_iter()
-                    .flatten(),
+                [
+                    &bl.self_out_bias,
+                    &bl.cross_out_bias,
+                    &bl.pre_norm_beta,
+                    &bl.cross_norm_beta,
+                    &bl.ff_norm_beta,
+                ]
+                .into_iter()
+                .flatten(),
             );
         }
         all
@@ -290,13 +313,6 @@ impl Dit {
         }
         (cos, sin)
     }
-
-    /// Additive cross-attention bias `[keys]` from a 0/1 mask.
-    pub fn context_bias(mask: &[f32]) -> Vec<f32> {
-        mask.iter()
-            .map(|m| if *m > 0.5 { 0.0 } else { f32::MIN })
-            .collect()
-    }
 }
 
 /// Inputs of one denoising call, host side.
@@ -311,8 +327,6 @@ pub struct DitInputs<'a> {
     /// `[ctx_tokens, 768]`.
     pub context: &'a [f32],
     pub ctx_tokens: usize,
-    /// `[ctx_tokens]` 0 / f32::MIN.
-    pub context_bias: &'a [f32],
 }
 
 impl Dit {
@@ -327,7 +341,7 @@ impl Dit {
     fn run(&self, inp: &DitInputs<'_>, out: &mut [f32]) -> Result<()> {
         use crate::feeds::FeedList;
         use crate::graph::{
-            conv1d, layer_norm, linear_no_bias, merge_heads, repeat_kv_heads, rope_interleaved,
+            conv1d, layer_norm, linear_no_bias, merge_heads, repeat_kv_heads, rope_half,
             split_heads, staged_attention, swiglu_ff,
         };
         use metal_bridge::resident::{self, build as b};
@@ -348,7 +362,6 @@ impl Dit {
         f.push("t", inp.t_features, &[1, c.timestep_features_dim]);
         f.push("g", inp.global_cond, &[1, c.global_cond_dim]);
         f.push("ctx", inp.context, &[1, inp.ctx_tokens, ctx_w]);
-        f.push("ctx_bias", inp.context_bias, &[1, 1, 1, inp.ctx_tokens]);
         f.push("cos", &cos, &[seq, pairs]);
         f.push("sin", &sin, &[seq, pairs]);
         f.push_tensor("pre_w", &self.preprocess_w, &[io, io, 1, 1]);
@@ -374,18 +387,21 @@ impl Dit {
         for (i, bl) in self.blocks.iter().enumerate() {
             let n = |s: &str| format!("b{i}.{s}");
             f.push_tensor(&n("pre_norm"), &bl.pre_norm, &[dim]);
+            f.push_opt(&n("pre_norm_b"), &bl.pre_norm_beta, &[dim]);
             f.push_tensor(&n("sq"), &bl.self_q, &[dim, dim]);
             f.push_tensor(&n("sk"), &bl.self_k, &[dim, dim]);
             f.push_tensor(&n("sv"), &bl.self_v, &[dim, dim]);
             f.push_tensor(&n("so"), &bl.self_out, &[dim, dim]);
             f.push_opt(&n("so_b"), &bl.self_out_bias, &[dim]);
             f.push_tensor(&n("cross_norm"), &bl.cross_norm, &[dim]);
+            f.push_opt(&n("cross_norm_b"), &bl.cross_norm_beta, &[dim]);
             f.push_tensor(&n("cq"), &bl.cross_q, &[dim, dim]);
             f.push_tensor(&n("ck"), &bl.cross_k, &[kv_heads * hd, ctx_w]);
             f.push_tensor(&n("cv"), &bl.cross_v, &[kv_heads * hd, ctx_w]);
             f.push_tensor(&n("co"), &bl.cross_out, &[dim, dim]);
             f.push_opt(&n("co_b"), &bl.cross_out_bias, &[dim]);
             f.push_tensor(&n("ff_norm"), &bl.ff_norm, &[dim]);
+            f.push_opt(&n("ff_norm_b"), &bl.ff_norm_beta, &[dim]);
             f.push_tensor(&n("ffv"), &bl.ff_value, &[inner, dim]);
             f.push_tensor(&n("ffv_b"), &bl.ff_value_bias, &[inner]);
             f.push_tensor(&n("ffg"), &bl.ff_gate, &[inner, dim]);
@@ -431,32 +447,50 @@ impl Dit {
                 // to_cond_embed on the context tokens.
                 let ctx = lin(g, &t("ctx"), "ce_w1", "ce_b1");
                 let ctx = lin(g, &b::silu(g, &ctx), "ce_w2", "ce_b2");
-                let ctx_bias = t("ctx_bias");
                 let scale = 1.0 / (hd as f64).sqrt();
                 for i in 0..depth {
                     let n = |s: &str| format!("b{i}.{s}");
                     // Self-attention with rotary on q and k.
-                    let h = layer_norm(g, &x, &t(&n("pre_norm")), eps);
+                    let h = layer_norm(
+                        g,
+                        &x,
+                        &t(&n("pre_norm")),
+                        opt_t(&n("pre_norm_b")).as_deref(),
+                        eps,
+                    );
                     let q = split_heads(g, &linear_no_bias(g, &h, &t(&n("sq"))), heads, hd);
                     let k = split_heads(g, &linear_no_bias(g, &h, &t(&n("sk"))), heads, hd);
                     let v = split_heads(g, &linear_no_bias(g, &h, &t(&n("sv"))), heads, hd);
-                    let q = rope_interleaved(g, &q, &t("cos"), &t("sin"), rot_dim);
-                    let k = rope_interleaved(g, &k, &t("cos"), &t("sin"), rot_dim);
+                    let q = rope_half(g, &q, &t("cos"), &t("sin"), rot_dim);
+                    let k = rope_half(g, &k, &t("cos"), &t("sin"), rot_dim);
                     let a = staged_attention(g, &q, &k, &v, Some(scale), None);
                     let a = lin(g, &merge_heads(g, &a), &n("so"), &n("so_b"));
                     x = b::add(g, &x, &a);
-                    // Cross-attention: grouped KV heads, masked padding keys.
-                    let h = layer_norm(g, &x, &t(&n("cross_norm")), eps);
+                    // Cross-attention: grouped KV heads. No padding mask: upstream
+                    // `TransformerBlock.forward` passes none to `cross_attn`.
+                    let h = layer_norm(
+                        g,
+                        &x,
+                        &t(&n("cross_norm")),
+                        opt_t(&n("cross_norm_b")).as_deref(),
+                        eps,
+                    );
                     let q = split_heads(g, &linear_no_bias(g, &h, &t(&n("cq"))), heads, hd);
                     let k = split_heads(g, &linear_no_bias(g, &ctx, &t(&n("ck"))), kv_heads, hd);
                     let v = split_heads(g, &linear_no_bias(g, &ctx, &t(&n("cv"))), kv_heads, hd);
                     let k = repeat_kv_heads(g, &k, heads / kv_heads);
                     let v = repeat_kv_heads(g, &v, heads / kv_heads);
-                    let a = staged_attention(g, &q, &k, &v, Some(scale), Some(&*ctx_bias));
+                    let a = staged_attention(g, &q, &k, &v, Some(scale), None);
                     let a = lin(g, &merge_heads(g, &a), &n("co"), &n("co_b"));
                     x = b::add(g, &x, &a);
                     // Feed-forward.
-                    let h = layer_norm(g, &x, &t(&n("ff_norm")), eps);
+                    let h = layer_norm(
+                        g,
+                        &x,
+                        &t(&n("ff_norm")),
+                        opt_t(&n("ff_norm_b")).as_deref(),
+                        eps,
+                    );
                     let ff = swiglu_ff(
                         g,
                         &h,
@@ -491,10 +525,9 @@ impl Dit {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
-    fn rotary_tables_and_bias() {
+    fn rotary_inv_freq() {
         let c = acetate_core::ModelConfig::foundation1().dit;
         let rot_dim = (c.head_dim() / 2).max(32);
         assert_eq!(rot_dim, 32);
@@ -503,8 +536,5 @@ mod tests {
             .collect();
         assert_eq!(inv_freq[0], 1.0);
         assert!((inv_freq[15] - 1.0 / 10_000f32.powf(30.0 / 32.0)).abs() < 1e-9);
-        let bias = Dit::context_bias(&[1.0, 0.0, 1.0]);
-        assert_eq!(bias[0], 0.0);
-        assert_eq!(bias[1], f32::MIN);
     }
 }

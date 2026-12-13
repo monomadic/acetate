@@ -32,10 +32,21 @@ impl Tensor {
     }
 }
 
-/// A memory-mapped safetensors file.
+/// A memory-mapped safetensors file, or a manifest of names and shapes
+/// (for checking loaders against a real file's key list without its data).
 pub struct Checkpoint {
     path: PathBuf,
-    map: Mmap,
+    source: Source,
+}
+
+enum Source {
+    Mapped(Mmap),
+    /// name → (dtype, shape); `get` returns zeros of that shape and records
+    /// the name.
+    Manifest(
+        BTreeMap<String, (String, Vec<usize>)>,
+        std::cell::RefCell<std::collections::BTreeSet<String>>,
+    ),
 }
 
 impl Checkpoint {
@@ -48,29 +59,99 @@ impl Checkpoint {
             unsafe { Mmap::map(&file) }.with_context(|| format!("mmap {}", path.display()))?;
         SafeTensors::deserialize(&map)
             .with_context(|| format!("not safetensors: {}", path.display()))?;
-        Ok(Self { path, map })
+        Ok(Self {
+            path,
+            source: Source::Mapped(map),
+        })
     }
 
-    fn tensors(&self) -> SafeTensors<'_> {
-        SafeTensors::deserialize(&self.map).expect("validated in open")
+    /// A checkpoint that knows only names and shapes, parsed from
+    /// `acetate inspect` output (`name  DTYPE  [d0, d1, …]` per line; other
+    /// lines are skipped). Every tensor reads as zeros.
+    pub fn from_inspect_listing(label: impl Into<PathBuf>, listing: &str) -> Result<Self> {
+        let mut entries = BTreeMap::new();
+        for line in listing.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let (Some(name), Some(dtype)) = (parts.next(), parts.next()) else {
+                bail!("bad listing line: {line}");
+            };
+            let dims = line
+                .split_once('[')
+                .and_then(|(_, r)| r.strip_suffix(']'))
+                .with_context(|| format!("no shape in listing line: {line}"))?;
+            let shape = dims
+                .split(',')
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(|d| d.parse::<usize>())
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .with_context(|| format!("bad shape in listing line: {line}"))?;
+            entries.insert(name.to_owned(), (dtype.to_owned(), shape));
+        }
+        Ok(Self {
+            path: label.into(),
+            source: Source::Manifest(entries, Default::default()),
+        })
+    }
+
+    fn tensors(map: &Mmap) -> SafeTensors<'_> {
+        SafeTensors::deserialize(map).expect("validated in open")
     }
 
     /// Every tensor name with its dtype and shape, sorted.
     pub fn list(&self) -> BTreeMap<String, (String, Vec<usize>)> {
-        self.tensors()
-            .tensors()
-            .into_iter()
-            .map(|(name, view)| (name, (format!("{:?}", view.dtype()), view.shape().to_vec())))
-            .collect()
+        match &self.source {
+            Source::Mapped(map) => Self::tensors(map)
+                .tensors()
+                .into_iter()
+                .map(|(name, view)| (name, (format!("{:?}", view.dtype()), view.shape().to_vec())))
+                .collect(),
+            Source::Manifest(entries, _) => entries.clone(),
+        }
+    }
+
+    /// Manifest checkpoints only: the names no loader has read yet.
+    pub fn unread(&self) -> Vec<String> {
+        match &self.source {
+            Source::Mapped(_) => Vec::new(),
+            Source::Manifest(entries, read) => {
+                let read = read.borrow();
+                entries
+                    .keys()
+                    .filter(|k| !read.contains(*k))
+                    .cloned()
+                    .collect()
+            }
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.tensors().tensor(name).is_ok()
+        match &self.source {
+            Source::Mapped(map) => Self::tensors(map).tensor(name).is_ok(),
+            Source::Manifest(entries, _) => entries.contains_key(name),
+        }
     }
 
     /// Load a tensor as F32 whatever its stored dtype.
     pub fn get(&self, name: &str) -> Result<Tensor> {
-        let t = self.tensors();
+        let map = match &self.source {
+            Source::Mapped(map) => map,
+            Source::Manifest(entries, read) => {
+                read.borrow_mut().insert(name.to_owned());
+                let (_, shape) = entries
+                    .get(name)
+                    .ok_or_else(|| anyhow!("{}: no tensor named {name:?}", self.path.display()))?;
+                return Ok(Tensor {
+                    shape: shape.clone(),
+                    data: vec![0.0; shape.iter().product()],
+                });
+            }
+        };
+        let t = Self::tensors(map);
         let view = t
             .tensor(name)
             .map_err(|_| anyhow!("{}: no tensor named {name:?}", self.path.display()))?;
@@ -188,6 +269,26 @@ pub fn split_glu(proj: &Tensor) -> Result<(Tensor, Tensor)> {
             data: b.to_vec(),
         },
     ))
+}
+
+/// Split a weight into `n` equal row blocks, as `torch.chunk(n, dim=-1)` on
+/// the linear's output: fused `to_qkv` `[3·d, in]` → Q, K, V `[d, in]`.
+pub fn split_rows(t: &Tensor, n: usize) -> Result<Vec<Tensor>> {
+    let rows = t.shape[0];
+    if n == 0 || !rows.is_multiple_of(n) {
+        bail!("cannot split {rows} rows into {n} equal blocks");
+    }
+    let block = rows / n;
+    let cols: usize = t.shape[1..].iter().product();
+    let mut shape = t.shape.clone();
+    shape[0] = block;
+    Ok(t.data
+        .chunks_exact(block * cols)
+        .map(|c| Tensor {
+            shape: shape.clone(),
+            data: c.to_vec(),
+        })
+        .collect())
 }
 
 /// Split a fused `to_kv` weight `[2·kv, in]` into K and V `[kv, in]`.
