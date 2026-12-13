@@ -6,7 +6,7 @@ use std::time::Instant;
 use acetate_core::audio;
 use acetate_core::config::ModelConfig;
 use acetate_core::sampler::{SamplerConfig, SamplerKind};
-use acetate_core::weights::{Checkpoint, ModelFiles};
+use acetate_core::weights::{self, Checkpoint, ModelFiles};
 use acetate_model::{LoadOptions, Model, Request};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -17,13 +17,9 @@ const HF: &str = "https://huggingface.co";
 #[command(name = "acetate", version, about)]
 struct Cli {
     /// Directory with model.safetensors and t5/ (see `acetate models`).
-    #[arg(
-        long,
-        env = "ACETATE_MODELS",
-        default_value = "models/foundation-1",
-        global = true
-    )]
-    models: PathBuf,
+    /// Default: ~/.local/share/models/foundation, then ./models/foundation-1.
+    #[arg(long, env = "ACETATE_MODELS", global = true)]
+    models: Option<PathBuf>,
     /// Architecture preset.
     #[arg(long, value_enum, default_value_t = Arch::Foundation1, global = true)]
     arch: Arch,
@@ -131,17 +127,19 @@ fn main() -> Result<()> {
         .with_target(false)
         .init();
     let cli = Cli::parse();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let model_dir = weights::resolve_model_dir(cli.models.clone(), home.as_deref());
     match cli.command {
         Command::Inspect { file, grep } => inspect(&file, grep.as_deref()),
-        Command::Models => models(&cli.models),
-        Command::T5 { prompt, out } => t5(&cli.models, cli.arch.config(), &prompt, &out),
+        Command::Models => models(&model_dir),
+        Command::T5 { prompt, out } => t5(&model_dir, cli.arch.config(), &prompt, &out),
         Command::Noise {
             seed,
             frames,
             seconds,
             out,
         } => noise(cli.arch.config(), seed, frames, seconds, &out),
-        Command::Cut(args) => cut(&cli.models, cli.arch.config(), args),
+        Command::Cut(args) => cut(&model_dir, cli.arch.config(), args),
     }
 }
 
@@ -161,6 +159,7 @@ fn inspect(file: &PathBuf, grep: Option<&str>) -> Result<()> {
 }
 
 fn models(dir: &PathBuf) -> Result<()> {
+    println!("model directory: {}\n", dir.display());
     let f = ModelFiles::in_dir(dir);
     for (what, p) in [
         ("main checkpoint", &f.main),
@@ -182,7 +181,7 @@ fn models(dir: &PathBuf) -> Result<()> {
          \n  curl -fL -o {d}/model_config.json {HF}/RoyalCities/Foundation-1/resolve/main/model_config.json\
          \n  curl -fL -o {d}/t5/model.safetensors {HF}/google-t5/t5-base/resolve/main/model.safetensors\
          \n  curl -fL -o {d}/t5/tokenizer.json {HF}/google-t5/t5-base/resolve/main/tokenizer.json\
-         \n\nOr point --models / ACETATE_MODELS at a directory that already has them."
+         \n\nLookup order: --models / ACETATE_MODELS, ~/.local/share/models/foundation, ./models/foundation-1."
     );
     Ok(())
 }

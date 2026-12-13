@@ -36,7 +36,7 @@ acetate models       # prints the expected layout and the download commands
 ```
 
 ```
-models/foundation-1/              (or --models DIR / ACETATE_MODELS)
+~/.local/share/models/foundation/
   model.safetensors            RoyalCities/Foundation-1 Foundation_1.safetensors (DiT + decoder + number conditioners)
   model_config.json            RoyalCities/Foundation-1 (for the reference dump)
   t5/model.safetensors         google-t5/t5-base
@@ -44,10 +44,10 @@ models/foundation-1/              (or --models DIR / ACETATE_MODELS)
 ```
 
 Both repos are public on Hugging Face (no sign-in). Foundation-1 publishes its checkpoint
-as `Foundation_1.safetensors`, so save it under the name above. Run from the repo root:
+as `Foundation_1.safetensors`, so save it under the name above:
 
 ```sh
-d=models/foundation-1; hf=https://huggingface.co
+d=~/.local/share/models/foundation; hf=https://huggingface.co
 mkdir -p $d/t5
 curl -fL -o $d/model.safetensors   $hf/RoyalCities/Foundation-1/resolve/main/Foundation_1.safetensors
 curl -fL -o $d/model_config.json   $hf/RoyalCities/Foundation-1/resolve/main/model_config.json
@@ -57,9 +57,11 @@ acetate models   # all ✓
 ```
 
 The repo also has `Foundation-1.2-Samples.safetensors` and `Foundation-1.2-Keybeds.safetensors`;
-acetate is written and validated against `Foundation_1.safetensors`; the 1.2 variants are untested.
-The default `--models` path is relative to the working directory, so outside the repo set
-`ACETATE_MODELS` to an absolute path.
+acetate targets `Foundation_1.safetensors`; the 1.2 variants are untested.
+
+acetate looks for the model directory in this order: `--models DIR`, `ACETATE_MODELS`,
+`~/.local/share/models/foundation`, then `./models/foundation-1` (relative to the working
+directory). `acetate models` prints which one it picked.
 Foundation-1 is under the Stability AI Community licence.
 
 ## Usage
@@ -68,7 +70,7 @@ Foundation-1 is under the Stability AI Community licence.
 cargo build --release
 ./target/release/acetate cut "Bass, Reese, Dark, Sub, F minor, 140 BPM, 2 bars" --bpm 140 --bars 2 -o reese.wav
 ./target/release/acetate cut "..." --steps 50 --cfg 6 --seed 7 --sampler dpmpp3m-sde --peak-db -1
-./target/release/acetate inspect models/foundation-1/model.safetensors --grep layers.0
+./target/release/acetate inspect ~/.local/share/models/foundation/model.safetensors --grep layers.0
 ```
 
 Prompting follows Foundation-1's taxonomy: instrument family, timbre words, FX,
@@ -95,7 +97,7 @@ length and the crop; put them in the prompt too so the model agrees.
 The port is validated stage by stage against PyTorch-MPS, the way metal-bridge's
 other ports were. The order of work:
 
-1. `uv run tools/dump_reference.py --models models/foundation-1 --device mps` on the Mac
+1. `uv run tools/dump_reference.py --models ~/.local/share/models/foundation --device mps` on the Mac
    writes `ref/` with every intermediate for one prompt and seed.
 2. `acetate t5 "<prompt>" --out t5.f32` and `cmp` against `ref/t5.f32`. Expect ULP-level
    differences at first from the host-side embedding gather — none, ideally, since
