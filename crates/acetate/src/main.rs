@@ -6,22 +6,20 @@ use std::time::Instant;
 use acetate_core::audio;
 use acetate_core::config::ModelConfig;
 use acetate_core::sampler::{SamplerConfig, SamplerKind};
-use acetate_core::weights::{Checkpoint, ModelFiles};
+use acetate_core::weights::{self, Checkpoint, ModelFiles};
 use acetate_model::{LoadOptions, Model, Request};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+
+const HF: &str = "https://huggingface.co";
 
 #[derive(Parser)]
 #[command(name = "acetate", version, about)]
 struct Cli {
     /// Directory with model.safetensors and t5/ (see `acetate models`).
-    #[arg(
-        long,
-        env = "ACETATE_MODELS",
-        default_value = "models/foundation-1",
-        global = true
-    )]
-    models: PathBuf,
+    /// Default: ~/.local/share/models/foundation, then ./models/foundation-1.
+    #[arg(long, env = "ACETATE_MODELS", global = true)]
+    models: Option<PathBuf>,
     /// Architecture preset.
     #[arg(long, value_enum, default_value_t = Arch::Foundation1, global = true)]
     arch: Arch,
@@ -62,6 +60,20 @@ enum Command {
     T5 {
         prompt: String,
         #[arg(long, default_value = "t5.f32")]
+        out: PathBuf,
+    },
+    /// Write the initial latent noise (`torch.manual_seed` + `torch.randn` on
+    /// MPS) as little-endian f32, to compare with `ref/noise.f32`.
+    Noise {
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Latent frames (`latent_len` in `ref/meta.json`); defaults to
+        /// `--seconds` rounded up to the autoencoder hop.
+        #[arg(long)]
+        frames: Option<usize>,
+        #[arg(long, default_value_t = 7.5)]
+        seconds: f32,
+        #[arg(long, default_value = "noise.f32")]
         out: PathBuf,
     },
 }
@@ -115,11 +127,19 @@ fn main() -> Result<()> {
         .with_target(false)
         .init();
     let cli = Cli::parse();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let model_dir = weights::resolve_model_dir(cli.models.clone(), home.as_deref());
     match cli.command {
         Command::Inspect { file, grep } => inspect(&file, grep.as_deref()),
-        Command::Models => models(&cli.models),
-        Command::T5 { prompt, out } => t5(&cli.models, cli.arch.config(), &prompt, &out),
-        Command::Cut(args) => cut(&cli.models, cli.arch.config(), args),
+        Command::Models => models(&model_dir),
+        Command::T5 { prompt, out } => t5(&model_dir, cli.arch.config(), &prompt, &out),
+        Command::Noise {
+            seed,
+            frames,
+            seconds,
+            out,
+        } => noise(cli.arch.config(), seed, frames, seconds, &out),
+        Command::Cut(args) => cut(&model_dir, cli.arch.config(), args),
     }
 }
 
@@ -139,6 +159,7 @@ fn inspect(file: &PathBuf, grep: Option<&str>) -> Result<()> {
 }
 
 fn models(dir: &PathBuf) -> Result<()> {
+    println!("model directory: {}\n", dir.display());
     let f = ModelFiles::in_dir(dir);
     for (what, p) in [
         ("main checkpoint", &f.main),
@@ -151,9 +172,16 @@ fn models(dir: &PathBuf) -> Result<()> {
             p.display()
         );
     }
+    let d = dir.display();
     println!(
-        "\nFetch with:\n  hf download RoyalCities/Foundation-1 model.safetensors --local-dir {d}\n  hf download google-t5/t5-base model.safetensors tokenizer.json --local-dir {d}/t5",
-        d = dir.display()
+        "\nFetch with (Hugging Face, no sign-in needed; the Foundation-1 checkpoint is \
+         published as Foundation_1.safetensors and saved here as model.safetensors):\n\
+         \n  mkdir -p {d}/t5\
+         \n  curl -fL -o {d}/model.safetensors {HF}/RoyalCities/Foundation-1/resolve/main/Foundation_1.safetensors\
+         \n  curl -fL -o {d}/model_config.json {HF}/RoyalCities/Foundation-1/resolve/main/model_config.json\
+         \n  curl -fL -o {d}/t5/model.safetensors {HF}/google-t5/t5-base/resolve/main/model.safetensors\
+         \n  curl -fL -o {d}/t5/tokenizer.json {HF}/google-t5/t5-base/resolve/main/tokenizer.json\
+         \n\nLookup order: --models / ACETATE_MODELS, ~/.local/share/models/foundation, ./models/foundation-1."
     );
     Ok(())
 }
@@ -172,6 +200,25 @@ fn t5(dir: &PathBuf, config: ModelConfig, prompt: &str, out: &PathBuf) -> Result
         out.display(),
         enc.ids.len(),
         e.len() / enc.ids.len()
+    );
+    Ok(())
+}
+
+fn noise(
+    config: ModelConfig,
+    seed: u64,
+    frames: Option<usize>,
+    seconds: f32,
+    out: &PathBuf,
+) -> Result<()> {
+    let frames = frames.unwrap_or_else(|| config.latent_len_for_seconds(seconds));
+    let channels = config.dit.io_channels;
+    let n = acetate_model::noise::initial(seed, channels, frames)?;
+    let bytes: Vec<u8> = n.iter().flat_map(|v| v.to_le_bytes()).collect();
+    std::fs::write(out, bytes).with_context(|| out.display().to_string())?;
+    println!(
+        "wrote {} ({channels} × {frames} f32, seed {seed})",
+        out.display()
     );
     Ok(())
 }

@@ -22,7 +22,7 @@ one seed, every intermediate the Rust side can reproduce, as little-endian f32:
       audio.f32                 [2, L·2048] decoder output
       meta.json                 shapes, versions, device, OS build
 
-Run on the Mac with `uv run tools/dump_reference.py --models models/foundation-1 ...`.
+Run on the Mac with `uv run tools/dump_reference.py --models ~/.local/share/models/foundation ...`.
 `--device mps` is the reference the Rust side targets; `--device cpu` is a
 sanity reference only (different rounding).
 

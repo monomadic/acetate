@@ -224,6 +224,35 @@ impl ModelFiles {
     }
 }
 
+/// Where to look for the model directory when `--models` / `ACETATE_MODELS`
+/// is not given, in order: `~/.local/share/models/foundation`, then
+/// `./models/foundation-1`.
+pub fn default_model_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local/share/models/foundation"));
+    }
+    dirs.push(PathBuf::from("models/foundation-1"));
+    dirs
+}
+
+/// The model directory: `explicit` (from `--models` or `ACETATE_MODELS`) if
+/// given, else the first of [`default_model_dirs`] that holds all the files,
+/// else the first that exists, else the first candidate (where downloads
+/// should go).
+pub fn resolve_model_dir(explicit: Option<PathBuf>, home: Option<&Path>) -> PathBuf {
+    if let Some(dir) = explicit {
+        return dir;
+    }
+    let candidates = default_model_dirs(home);
+    candidates
+        .iter()
+        .find(|d| ModelFiles::in_dir(d).missing().is_empty())
+        .or_else(|| candidates.iter().find(|d| d.is_dir()))
+        .unwrap_or(&candidates[0])
+        .clone()
+}
+
 /// Tensor names for the DiT and decoder, in one place.
 pub mod names {
     pub const DIT: &str = "model.model";
@@ -300,5 +329,37 @@ mod tests {
         assert!(c.get("nope").is_err());
         assert_eq!(c.first_present(&["x", "a.weight"]), Some("a.weight"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn model_dir_lookup_order() {
+        let home = std::env::temp_dir().join(format!("acetate-home-{}", std::process::id()));
+        let shared = home.join(".local/share/models/foundation");
+        std::fs::remove_dir_all(&home).ok();
+
+        // Explicit wins, even if it doesn't exist.
+        let explicit = PathBuf::from("/nowhere");
+        assert_eq!(
+            resolve_model_dir(Some(explicit.clone()), Some(&home)),
+            explicit
+        );
+        // Nothing on disk: downloads go to the shared location.
+        assert_eq!(resolve_model_dir(None, Some(&home)), shared);
+        // No home: the repo-relative directory.
+        assert_eq!(
+            resolve_model_dir(None, None),
+            PathBuf::from("models/foundation-1")
+        );
+        // A complete shared directory is chosen.
+        std::fs::create_dir_all(shared.join("t5")).unwrap();
+        for f in [
+            "model.safetensors",
+            "t5/model.safetensors",
+            "t5/tokenizer.json",
+        ] {
+            std::fs::write(shared.join(f), b"").unwrap();
+        }
+        assert_eq!(resolve_model_dir(None, Some(&home)), shared);
+        std::fs::remove_dir_all(&home).ok();
     }
 }

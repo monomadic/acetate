@@ -36,14 +36,33 @@ acetate models       # prints the expected layout and the download commands
 ```
 
 ```
-models/foundation-1/
-  model.safetensors            RoyalCities/Foundation-1   (DiT + decoder + number conditioners)
-  model_config.json            (for the reference dump)
+~/.local/share/models/foundation/
+  model.safetensors            RoyalCities/Foundation-1 Foundation_1.safetensors (DiT + decoder + number conditioners)
+  model_config.json            RoyalCities/Foundation-1 (for the reference dump)
   t5/model.safetensors         google-t5/t5-base
-  t5/tokenizer.json
+  t5/tokenizer.json            google-t5/t5-base
 ```
 
-Both are on Hugging Face; Foundation-1 is under the Stability AI Community licence.
+Both repos are public on Hugging Face (no sign-in). Foundation-1 publishes its checkpoint
+as `Foundation_1.safetensors`, so save it under the name above:
+
+```sh
+d=~/.local/share/models/foundation; hf=https://huggingface.co
+mkdir -p $d/t5
+curl -fL -o $d/model.safetensors   $hf/RoyalCities/Foundation-1/resolve/main/Foundation_1.safetensors
+curl -fL -o $d/model_config.json   $hf/RoyalCities/Foundation-1/resolve/main/model_config.json
+curl -fL -o $d/t5/model.safetensors $hf/google-t5/t5-base/resolve/main/model.safetensors
+curl -fL -o $d/t5/tokenizer.json    $hf/google-t5/t5-base/resolve/main/tokenizer.json
+acetate models   # all ✓
+```
+
+The repo also has `Foundation-1.2-Samples.safetensors` and `Foundation-1.2-Keybeds.safetensors`;
+acetate targets `Foundation_1.safetensors`; the 1.2 variants are untested.
+
+acetate looks for the model directory in this order: `--models DIR`, `ACETATE_MODELS`,
+`~/.local/share/models/foundation`, then `./models/foundation-1` (relative to the working
+directory). `acetate models` prints which one it picked.
+Foundation-1 is under the Stability AI Community licence.
 
 ## Usage
 
@@ -51,7 +70,7 @@ Both are on Hugging Face; Foundation-1 is under the Stability AI Community licen
 cargo build --release
 ./target/release/acetate cut "Bass, Reese, Dark, Sub, F minor, 140 BPM, 2 bars" --bpm 140 --bars 2 -o reese.wav
 ./target/release/acetate cut "..." --steps 50 --cfg 6 --seed 7 --sampler dpmpp3m-sde --peak-db -1
-./target/release/acetate inspect models/foundation-1/model.safetensors --grep layers.0
+./target/release/acetate inspect ~/.local/share/models/foundation/model.safetensors --grep layers.0
 ```
 
 Prompting follows Foundation-1's taxonomy: instrument family, timbre words, FX,
@@ -65,7 +84,8 @@ length and the crop; put them in the prompt too so the model agrees.
 3. Cross-attention context = `[prompt tokens; start; total]` (130 tokens, padding masked);
    global conditioning = `[start; total]` (1536).
 4. Latent canvas `[64, L]`, `L = ⌈seconds · 44100 / 2048⌉` (or the full window with
-   `--full-window`), seeded Gaussian noise × σ₀.
+   `--full-window`), noise × σ₀. The noise is MPS `torch.randn` after
+   `torch.manual_seed(seed)`, drawn through metal-bridge's Philox generator contract.
 5. k-diffusion loop (σ 500 → 0.3, polyexponential, ρ = 1): each step runs the DiT twice
    (conditional, and unconditional with a zeroed context), combines with CFG, converts
    v → denoised with `VDenoiser` scalings.
@@ -77,28 +97,29 @@ length and the crop; put them in the prompt too so the model agrees.
 The port is validated stage by stage against PyTorch-MPS, the way metal-bridge's
 other ports were. The order of work:
 
-1. `uv run tools/dump_reference.py --models models/foundation-1 --device mps` on the Mac
+1. `uv run tools/dump_reference.py --models ~/.local/share/models/foundation --device mps` on the Mac
    writes `ref/` with every intermediate for one prompt and seed.
 2. `acetate t5 "<prompt>" --out t5.f32` and `cmp` against `ref/t5.f32`. Expect ULP-level
    differences at first from the host-side embedding gather — none, ideally, since
    it's a copy.
-3. Number embedders: compare `seconds_*.f32`. These run on the host (`sin`/`cos`/matmul
+3. Initial noise: `acetate noise --seed <seed> --frames <latent_len from ref/meta.json>`
+   and `cmp` against `ref/noise.f32`. Expect zero differences on the same macOS build;
+   Apple does not promise the MPSGraph random stream across OS releases.
+4. Number embedders: compare `seconds_*.f32`. These run on the host (`sin`/`cos`/matmul
    in f32), so they may differ in the last bit from MPS; if so, move them into a
    graph with `build::{sin, cos, linear}`.
-4. DiT step 0: feed `ref/dit_in_000.f32` and the conditioning through `Dit::predict`,
+5. DiT step 0: feed `ref/dit_in_000.f32` and the conditioning through `Dit::predict`,
    compare with `ref/dit_v_cond_000.f32`. This is where the real traps live
    (rotary layout, GLU split order, KV-head repeat order, LayerNorm op, fused vs
    staged attention). Fix one at a time; the metal-bridge playbook applies.
-5. Full sampler with `--sampler dpmpp2m`: compare `latents.f32`.
-6. Decoder: compare `audio.f32` (Snake log-scale flag, weight-norm fold order,
+6. Full sampler with `--sampler dpmpp2m`: compare `latents.f32`.
+7. Decoder: compare `audio.f32` (Snake log-scale flag, weight-norm fold order,
    transposed-conv padding).
-7. Only then listen.
+8. Only then listen.
 
 Known differences from the reference, by design until proven otherwise:
 
 - `dpmpp3m-sde` uses a plain Gaussian noise sampler, not torchsde's Brownian tree.
-- Initial noise is ChaCha-seeded, not `torch.randn`. metal-bridge's Philox RNG can
-  reproduce PyTorch-MPS draws exactly; wire it in once the deterministic path matches.
 - Self-attention is staged (matmul/softmax/matmul). If the reference used the fused
   MPS SDPA kernel, switch to `build::attention` — the choice is one line in `dit.rs`.
 
