@@ -11,6 +11,8 @@ use acetate_model::{LoadOptions, Model, Request};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+const HF: &str = "https://huggingface.co";
+
 #[derive(Parser)]
 #[command(name = "acetate", version, about)]
 struct Cli {
@@ -171,9 +173,16 @@ fn models(dir: &PathBuf) -> Result<()> {
             p.display()
         );
     }
+    let d = dir.display();
     println!(
-        "\nFetch with:\n  hf download RoyalCities/Foundation-1 model.safetensors --local-dir {d}\n  hf download google-t5/t5-base model.safetensors tokenizer.json --local-dir {d}/t5",
-        d = dir.display()
+        "\nFetch with (Hugging Face, no sign-in needed; the Foundation-1 checkpoint is \
+         published as Foundation_1.safetensors and saved here as model.safetensors):\n\
+         \n  mkdir -p {d}/t5\
+         \n  curl -fL -o {d}/model.safetensors {HF}/RoyalCities/Foundation-1/resolve/main/Foundation_1.safetensors\
+         \n  curl -fL -o {d}/model_config.json {HF}/RoyalCities/Foundation-1/resolve/main/model_config.json\
+         \n  curl -fL -o {d}/t5/model.safetensors {HF}/google-t5/t5-base/resolve/main/model.safetensors\
+         \n  curl -fL -o {d}/t5/tokenizer.json {HF}/google-t5/t5-base/resolve/main/tokenizer.json\
+         \n\nOr point --models / ACETATE_MODELS at a directory that already has them."
     );
     Ok(())
 }

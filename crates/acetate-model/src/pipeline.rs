@@ -45,7 +45,7 @@ impl Model {
         let missing = files.missing();
         if !missing.is_empty() {
             bail!(
-                "missing model files: {}",
+                "missing model files: {} (run `acetate models` for the download commands)",
                 missing
                     .iter()
                     .map(|p| p.display().to_string())

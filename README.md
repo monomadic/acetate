@@ -36,14 +36,31 @@ acetate models       # prints the expected layout and the download commands
 ```
 
 ```
-models/foundation-1/
-  model.safetensors            RoyalCities/Foundation-1   (DiT + decoder + number conditioners)
-  model_config.json            (for the reference dump)
+models/foundation-1/              (or --models DIR / ACETATE_MODELS)
+  model.safetensors            RoyalCities/Foundation-1 Foundation_1.safetensors (DiT + decoder + number conditioners)
+  model_config.json            RoyalCities/Foundation-1 (for the reference dump)
   t5/model.safetensors         google-t5/t5-base
-  t5/tokenizer.json
+  t5/tokenizer.json            google-t5/t5-base
 ```
 
-Both are on Hugging Face; Foundation-1 is under the Stability AI Community licence.
+Both repos are public on Hugging Face (no sign-in). Foundation-1 publishes its checkpoint
+as `Foundation_1.safetensors`, so save it under the name above. Run from the repo root:
+
+```sh
+d=models/foundation-1; hf=https://huggingface.co
+mkdir -p $d/t5
+curl -fL -o $d/model.safetensors   $hf/RoyalCities/Foundation-1/resolve/main/Foundation_1.safetensors
+curl -fL -o $d/model_config.json   $hf/RoyalCities/Foundation-1/resolve/main/model_config.json
+curl -fL -o $d/t5/model.safetensors $hf/google-t5/t5-base/resolve/main/model.safetensors
+curl -fL -o $d/t5/tokenizer.json    $hf/google-t5/t5-base/resolve/main/tokenizer.json
+acetate models   # all ✓
+```
+
+The repo also has `Foundation-1.2-Samples.safetensors` and `Foundation-1.2-Keybeds.safetensors`;
+acetate is written and validated against `Foundation_1.safetensors`; the 1.2 variants are untested.
+The default `--models` path is relative to the working directory, so outside the repo set
+`ACETATE_MODELS` to an absolute path.
+Foundation-1 is under the Stability AI Community licence.
 
 ## Usage
 
